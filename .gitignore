@@ -8,3 +8,7 @@ bank/
 build/
 tmp/
 .env
+
+!/data/unified_bank.json
+!/data/shared_detector.bin
+!/data/samples.jsonl

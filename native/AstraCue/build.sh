@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 src=native/AstraCue
-bank=${1:-"$PWD/../delivery-phase2/bank/pinned"}
-app=${2:-"$PWD/../AstraCue.app"}
+bank=${1:-"$PWD/data"}
+app=${2:-"$PWD/AstraCue.app"}
 tmp=$(mktemp -d)
 mac="$app/Contents/MacOS"
 res="$app/Contents/Resources"

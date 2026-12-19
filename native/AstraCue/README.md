@@ -17,14 +17,12 @@ GOPROXY=off go build -o /tmp/astra-check ./cmd/astra-check
 go test ./...
 ```
 
-完整应用需要 Apple Silicon、Xcode 26 或更新版本及本地指纹库（unified_bank.json 和 shared_detector.bin）。带样本测试还需要 samples.jsonl。请按实际位置修改 bank。应用使用本机临时签名，未做 Apple 公证。
+完整应用需要 Apple Silicon 和 Xcode 26 或更新版本。构建和验证默认读取 [仓库内的 Dubias 数据](../../data/README.md)，生成仓库根目录下的 AstraCue.app。应用使用本机临时签名，未做 Apple 公证。两个脚本仍可依次指定指纹库目录和应用路径。
 
 ```sh
-bank="/path/to/bank"
-app="$PWD/AstraCue.app"
-native/AstraCue/build.sh "$bank" "$app"
-native/AstraCue/tests/verify.sh "$bank" "$app"
-go test ./cmd/astra-check -args -quality-data="$bank"
+native/AstraCue/build.sh
+native/AstraCue/tests/verify.sh
+go test ./cmd/astra-check -args -quality-data="$PWD/data"
 ```
 
 ## 来源

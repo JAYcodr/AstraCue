@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-bank=${1:-"$PWD/../delivery-phase2/bank/pinned"}
-app=${2:-"$PWD/../AstraCue.app"}
+bank=${1:-"$PWD/data"}
+app=${2:-"$PWD/AstraCue.app"}
 out=${3:-$(mktemp -d)}
 mkdir -p "$out/Contents/MacOS"
 cp "$app/Contents/MacOS/astra-check" "$out/Contents/MacOS/"
