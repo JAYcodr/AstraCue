@@ -1,0 +1,10 @@
+.DS_Store
+*.app/
+*.zip
+*.bin
+*.jsonl
+unified_bank.json
+bank/
+build/
+tmp/
+.env
