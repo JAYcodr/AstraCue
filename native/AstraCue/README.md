@@ -10,17 +10,21 @@
 
 ## 构建和检查
 
-在仓库根目录运行。提供已校验的指纹库目录，其中样本文件 samples.jsonl 只供测试使用。也可用 internal/fingerprint/update-detector.sh 取得固定版本。构建使用 Apple Silicon、Xcode 26 或更新版本及项目指定 Go 工具链，产物为本机临时签名，未做 Apple 公证。
+仓库包含独立 Go 模块和 vendor/ 中的依赖源码。安装 Go 1.26.2 后可在仓库根目录离线编译，无需 Magpie 源码或指纹数据。
 
 ```sh
-bank="$PWD/../delivery-phase2/bank/pinned"
-app="$PWD/../AstraCue.app"
+GOPROXY=off go build -o /tmp/astra-check ./cmd/astra-check
+go test ./...
+```
+
+完整应用需要 Apple Silicon、Xcode 26 或更新版本及本地指纹库（unified_bank.json 和 shared_detector.bin）。带样本测试还需要 samples.jsonl。请按实际位置修改 bank。应用使用本机临时签名，未做 Apple 公证。
+
+```sh
+bank="/path/to/bank"
+app="$PWD/AstraCue.app"
 native/AstraCue/build.sh "$bank" "$app"
 native/AstraCue/tests/verify.sh "$bank" "$app"
-export GOPATH="$(go env GOPATH)" GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)"
-export HOME="$(mktemp -d)"
-go test -race ./cmd/astra-check ./internal/fingerprint -args -quality-data="$bank"
-go test -race ./internal/gateway -run '^TestAccountPinnedOffLogin$'
+go test ./cmd/astra-check -args -quality-data="$bank"
 ```
 
 ## 来源

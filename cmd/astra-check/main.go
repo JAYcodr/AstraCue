@@ -11,7 +11,7 @@ import (
 	"time"
 
 	lm "github.com/Ikaleio/dubias/sdk/go"
-	"github.com/yetone/magpie/internal/fingerprint"
+	"astracue/cmd/astra-check/internal/fingerprint"
 )
 
 type event struct {
@@ -133,7 +133,7 @@ func run(g gateway, bank string, input io.Reader, emit func(event)) error {
 		}
 		seen[id] = true
 	}
-	d, err := fingerprint.Load(bank)
+	d, err := fingerprint.Load(ctx, bank)
 	if err != nil || !d.Covers(model) {
 		return errors.New("bank")
 	}

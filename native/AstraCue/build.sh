@@ -10,9 +10,16 @@ res="$app/Contents/Resources"
 mkdir -p "$mac" "$res/bank" "$tmp/AstraCue.iconset"
 cp "$src/Info.plist" "$app/Contents/"
 cp "$bank"/{unified_bank.json,shared_detector.bin} "$res/bank/"
-cp "$src"/{Michroma-Regular.ttf,OFL.txt,TodoCue-LICENSE} internal/fingerprint/*LICENSE LICENSE THIRD_PARTY_NOTICES "$res/"
+cp "$src"/{Michroma-Regular.ttf,OFL.txt,TodoCue-LICENSE} "$res/"
+install -m 644 cmd/astra-check/internal/fingerprint/LICENSE "$res/Magpie-LICENSE"
+install -m 644 vendor/github.com/Ikaleio/dubias/sdk/go/LICENSE "$res/Dubias-LICENSE"
+install -m 644 vendor/github.com/klauspost/compress/LICENSE "$res/Compress-LICENSE"
+install -m 644 vendor/github.com/tetratelabs/wazero/LICENSE "$res/Wazero-LICENSE"
 go build -trimpath -ldflags="-s -w" -o "$mac/astra-check" ./cmd/astra-check
-install -m 644 "$(go env GOROOT)/LICENSE" "$res/Go-LICENSE"
+goroot=$(go env GOROOT)
+go_license="$goroot/LICENSE"
+if [[ ! -f "$go_license" ]]; then go_license="$goroot/../LICENSE"; fi
+install -m 644 "$go_license" "$res/Go-LICENSE"
 for lib in match gjson pretty; do
  install -m 644 "$(go list -f '{{.Dir}}' github.com/tidwall/$lib)/LICENSE" "$res/$lib-LICENSE"
 done

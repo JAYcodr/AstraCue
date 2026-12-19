@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	lm "github.com/Ikaleio/dubias/sdk/go"
-	"github.com/yetone/magpie/internal/fingerprint"
+	"astracue/cmd/astra-check/internal/fingerprint"
 )
 
 var bank = flag.String("quality-data", "", "local detector directory")
