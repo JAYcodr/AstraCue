@@ -149,7 +149,7 @@ func testBank(t *testing.T) string {
 	t.Helper()
 	dir := *bank
 	if dir == "" {
-		dir = "../../AstraCue.app/Contents/Resources/bank"
+		dir = "../../data"
 	}
 	path, err := filepath.Abs(dir)
 	if err != nil {
