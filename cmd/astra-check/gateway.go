@@ -88,14 +88,17 @@ func (g gateway) request(ctx context.Context, path, id string, body []byte) ([]b
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", res.StatusCode)
+		return nil, &httpFailure{fmt.Errorf("HTTP %d", res.StatusCode), retryAfter(res.Header.Get("Retry-After"))}
 	}
 	const limit = 4 << 20
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if ctx.Err() != nil {
 		return nil, errors.New("timeout")
 	}
-	if err != nil || len(raw) > limit {
+	if err != nil {
+		return nil, errors.New("connection")
+	}
+	if len(raw) > limit {
 		return nil, errors.New("incomplete")
 	}
 	return raw, nil

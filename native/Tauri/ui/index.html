@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AstraCue</title>
+<link rel="stylesheet" href="style.css">
+<header>
+  <strong>AstraCue</strong>
+  <button id="eye" title="隐藏账号" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/></svg></button>
+  <button id="pin" title="窗口置顶" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 3H15M10 3L9 10 5 14V15H19V14L15 10 14 3M12 15V22"/></svg></button>
+  <i></i>
+  <button id="min" title="最小化"><svg viewBox="0 0 24 24"><path d="M5 12H19"/></svg></button>
+  <button id="hide" title="收起到托盘"><svg viewBox="0 0 24 24"><path d="M6 6L18 18M6 18L18 6"/></svg></button>
+</header>
+<main>
+ <section>
+  <svg id="dial" viewBox="-120 -120 240 240" aria-hidden="true">
+   <circle r="90" stroke="#38393b"/><g id="ticks"></g>
+   <circle id="arc" r="90" transform="rotate(-90)" pathLength="100" stroke-dasharray="0 100"/>
+   <g id="print" stroke-width="4.7" stroke-linecap="round">
+    <path d="M-47 -32C-24 -71 38 -64 52 -18"/>
+    <path d="M-54 4C-53 -4 -53 -11 -50 -19M54 -5Q55 2 53 11"/>
+    <path d="M-50 24C-39 6 -50 -16 -29 -33C-2 -55 41 -38 42 -3Q43 17 37 36"/>
+    <path d="M-41 37C-31 23 -29 9 -29 -5C-29 -33 7 -43 24 -21M30 -8Q35 21 21 48"/>
+    <path d="M-30 45Q-23 36 -20 23M-17 10C-16 -1 -21 -19 -3 -20C23 -23 21 18 6 52"/>
+    <path d="M-19 51C-5 33 -5 12 -5 -2C-5 -11 6 -11 6 -1Q8 29 -6 54"/>
+   </g>
+  </svg>
+  <div id="intro"><h1>模型指纹检测</h1><p>GPT-6.3 Astra</p></div>
+  <div id="summary" hidden><div><b id="match">0</b>匹配</div><div><b id="mismatch">0</b>不匹配</div><div><b id="unknown">0</b>待确认</div></div>
+ </section>
+ <nav hidden><button data-pick="all">全选</button><button data-pick="off">仅选停用</button><button data-pick="none">清空</button><button id="refresh" title="重新导入"><svg viewBox="0 0 24 24"><path d="M20 10A8 8 0 1 0 19 16M20 4V10H14"/></svg>刷新</button></nav>
+ <div id="rows" hidden></div>
+ <footer>
+  <div id="status" role="status">请先启动本机 magpie 网关</div>
+  <div class="actions"><button hidden id="retry">立即重试</button><button id="run">从 magpie 导入</button></div>
+  <small id="note">仅读取本机账号列表，不会自动发起测试</small>
+ </footer>
+</main>
+<script src="app.js"></script>
+</html>

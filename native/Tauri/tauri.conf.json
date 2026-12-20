@@ -1,0 +1,9 @@
+{
+ "productName":"AstraCue",
+ "version":"0.1.0",
+ "identifier":"app.astracue.desktop",
+ "build":{"frontendDist":"ui"},
+ "app":{"withGlobalTauri":true,"windows":[{"title":"AstraCue","width":500,"height":660,"minWidth":440,"minHeight":520,"decorations":false,"shadow":true,"center":true,"backgroundColor":"#191a1d"}],
+ "security":{"capabilities":[{"identifier":"main-panel","windows":["main"],"permissions":["core:default"]}],"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'"}},
+ "bundle":{"icon":["icons/icon.ico"]}
+}

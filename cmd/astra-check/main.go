@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,11 +12,13 @@ import (
 	"slices"
 	"time"
 
-	lm "github.com/Ikaleio/dubias/sdk/go"
 	"astracue/cmd/astra-check/internal/fingerprint"
+	lm "github.com/Ikaleio/dubias/sdk/go"
 )
 
 type event struct {
+	Seconds    int64     `json:"seconds,omitempty"`
+	Retried    bool      `json:"retried,omitempty"`
 	Kind       string    `json:"kind"`
 	Accounts   []account `json:"accounts,omitempty"`
 	ID         string    `json:"id,omitempty"`
@@ -30,6 +34,7 @@ type selection struct {
 
 type checker struct {
 	gateway
+	wait     func(event) bool
 	detector *fingerprint.Detector
 	emit     func(event)
 }
@@ -62,7 +67,7 @@ func (c checker) ask(ctx context.Context, pick selection, ch lm.Challenge) (lm.O
 	}
 	answer, err := fingerprint.Text(raw)
 	if err != nil {
-		return lm.Output{}, errors.New("incomplete")
+		return lm.Output{}, replyFailure(raw)
 	}
 	return lm.Output{Text: answer, ExpectedCount: ch.ExpectedCount}, nil
 }
@@ -83,6 +88,18 @@ func (c checker) check(ctx context.Context, pick selection) event {
 		seen[ch.ID], seen[ch.Prompt] = true, true
 		c.emit(event{Kind: "progress", ID: id, Question: i + 1})
 		answer, err := c.ask(ctx, pick, ch)
+		if delay := retryDelay(err); delay > 0 && c.wait != nil {
+			if !c.wait(event{Kind: "waiting", ID: id, Question: i + 1, Seconds: delay, Reason: err.Error()}) {
+				return fail("interrupted")
+			}
+			c.emit(event{Kind: "progress", ID: id, Question: i + 1, Retried: true})
+			answer, err = c.ask(ctx, pick, ch)
+			if err != nil {
+				e := fail(err.Error())
+				e.Retried = true
+				return e
+			}
+		}
 		if err != nil {
 			return fail(err.Error())
 		}
@@ -137,11 +154,27 @@ func run(g gateway, bank string, input io.Reader, emit func(event)) error {
 	if err != nil || !d.Covers(model) {
 		return errors.New("bank")
 	}
-	c := checker{g, d, emit}
+	c := checker{gateway: g, detector: d, emit: emit}
+	if control, ok := input.(*interactiveInput); ok {
+		c.wait = func(e event) bool {
+			emit(e)
+			line, err := control.commands.ReadString('\n')
+			return err == nil && line == "retry\n"
+		}
+	}
 	for _, pick := range command.Selected {
-		emit(c.check(ctx, pick))
+		result := c.check(ctx, pick)
+		emit(result)
+		if result.Reason == "interrupted" {
+			break
+		}
 	}
 	return nil
+}
+
+type interactiveInput struct {
+	io.Reader
+	commands *bufio.Reader
 }
 
 func main() {
@@ -158,7 +191,16 @@ func main() {
 		err = errors.New("address")
 	}
 	if err == nil {
-		err = run(g, filepath.Join(filepath.Dir(exe), "..", "Resources", "bank"), os.Stdin, emit)
+		var input io.Reader = os.Stdin
+		if len(os.Args) == 2 && os.Args[1] == "--interactive" {
+			reader := bufio.NewReaderSize(os.Stdin, 1<<20)
+			data, readErr := reader.ReadSlice('\n')
+			if readErr != nil {
+				os.Exit(1)
+			}
+			input = &interactiveInput{bytes.NewReader(data), reader}
+		}
+		err = run(g, filepath.Join(filepath.Dir(exe), "..", "Resources", "bank"), input, emit)
 	}
 	if err != nil {
 		emit(event{Kind: "error", Reason: err.Error()})

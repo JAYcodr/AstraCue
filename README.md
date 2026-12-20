@@ -42,3 +42,16 @@ go test ./cmd/astra-check -args -quality-data="$PWD/data"
 ## 仓库说明
 
 本仓库包含 `AstraCue` 客户端界面源码（`native/AstraCue/`）与配套 Go 辅助命令源码（`cmd/astra-check/`）。包含参考指纹库和测试样本，不包含账号凭据。实际账号测试需要本机运行 Magpie 网关。
+
+## Windows 桌面版
+
+使用 Go 1.26.2 和 .NET 10 SDK，在仓库根目录用 PowerShell 运行 `./native/Windows/build.ps1`。脚本执行 Go 测试、编译并用本机模拟网关验证导入。复制整个 `build/Windows` 目录到安装了 .NET 10 Desktop Runtime 的 Windows 电脑，双击 AstraCue.exe。
+
+启动本机 magpie 后点击「从 magpie 导入」。网关配置位于 `%USERPROFILE%\.config\magpie\gateway.json`，缺省端口为 3425。将匹配版本的 unified_bank.json 和 shared_detector.bin 放入程序旁的 Resources/bank 文件夹，测试前会校验哈希。最小化收进托盘，点击托盘图标恢复，关闭窗口会退出并中止检测。Windows 版暂未包含 Dot 子代理解析。
+
+
+## Windows Tauri 版
+
+在安装 WebView2、Rust MSVC、Visual Studio C++ 构建工具及 Go 1.26.2 的 Windows 上运行 `./native/Tauri/build.ps1`。解压 `build/AstraCue-Tauri.zip` 后打开 AstraCue.exe，保留同目录的 bin 和 Resources。构建时复制并核验 data 中的指纹库。启动后手动导入，点击开始测试才会发出模型请求。关闭窗口会隐藏到托盘，右键托盘图标退出。此版本提供 magpie 流程，未包含 Dot 解析。
+
+Tauri 版检测过程中遇到临时断连、请求超时、上游过载（如 HTTP 529）或限流时，暂停队列 5 分钟，若服务端的 Retry-After 更长则延长等待。每题最多重试一次，保留已完成的答案，重发前重新核对账号。倒计时期间可立即重试或停止。超时请求可能已被上游处理，重试可能额外计费。导入列表失败仍由用户手动刷新。
