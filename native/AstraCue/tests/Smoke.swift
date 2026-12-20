@@ -7,20 +7,25 @@ import AppKit
         app.setActivationPolicy(.accessory)
         guard ProcessInfo.processInfo.environment["ASTRACUE_TEST"] == "fixture" else { fatalError() }
         Dial.registerFonts()
-        let m = Model()
-        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
+        let suite = "AstraCueSmoke-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let m = Model(defaults: defaults)
+        precondition(!m.dotLoading)
+        let panel = CuePanel(contentRect: .zero, styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
+        panel.becomesKeyOnlyIfNeeded = true
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.appearance = NSAppearance(named: .darkAqua)
         func snapshot(_ name: String, compact: Bool = false) async throws {
-            let size = CGSize(width: compact ? 560 : 388, height: compact ? 158 : 668)
+            let size = CGSize(width: compact ? 422 : 388, height: compact ? 84 : 668)
             let root = PanelContent(compact: compact, switchMode: {}, hide: {})
                 .environmentObject(m).frame(width: size.width,height: size.height)
             let v = NSHostingView(rootView: root)
             panel.contentView = v
             panel.setContentSize(size)
             panel.setFrameOrigin(NSPoint(x: -4000,y: -4000))
-            panel.orderFrontRegardless()
+            panel.makeKeyAndOrderFront(nil)
             try await Task.sleep(for: .milliseconds(350))
             v.layoutSubtreeIfNeeded()
             let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
@@ -43,34 +48,205 @@ import AppKit
             precondition(!m.busy && m.error == nil, m.error ?? "timeout")
         }
         try await snapshot("empty")
-        try await click(190,502)
+        m.refresh()
         try await waitForJob()
         precondition(m.accounts.count == 5 && m.picked.count == 2 && m.pickedOff == 0)
         try await snapshot("imported")
-        try await click(201,250)
+        func anchors(_ view: NSView) -> [HelpAnchor] {
+            if let anchor = view as? HelpAnchor { return [anchor] }
+            return view.subviews.flatMap { anchors($0) }
+        }
+        let tips = anchors(panel.contentView!)
+        let pin = tips.first { $0.title == "固定面板" }!
+        // The fixture window is off-screen, so force AppKit's deferred tracking update.
+        pin.updateTrackingAreas()
+        precondition(tips.count >= 10, "missing help regions \(tips.map(\.title))")
+        precondition(pin.bounds.width >= 25 && !pin.trackingAreas.isEmpty, "pin bounds \(pin.bounds) areas \(pin.trackingAreas.count)")
+        precondition(pin.hitTest(.zero) == nil && pin.detail.contains("其他应用"))
+        HoverHelp.shared.display(pin)
+        try await Task.sleep(for: .milliseconds(150))
+        let helpPanel = panel.childWindows!.first!
+        precondition(helpPanel.ignoresMouseEvents && !helpPanel.isKeyWindow)
+        let tipView = helpPanel.contentView!
+        let tipBitmap = tipView.bitmapImageRepForCachingDisplay(in: tipView.bounds)!
+        tipView.cacheDisplay(in: tipView.bounds, to: tipBitmap)
+        try tipBitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[1]+"/hover.png"))
+        HoverHelp.shared.dismiss()
+        precondition(!helpPanel.isVisible)
+        print("Hover anchors, passthrough and independent help panel OK")
+        try await click(201,257)
         precondition(m.hasAll && m.pickedOff == 3,"unexpected selection \(m.selected)")
-        try await click(315,250)
+        try await click(315,257)
         precondition(m.picked.count == 3 && m.pickedOff == 3)
         try await snapshot("offOnly")
-        try await click(44,442)
-        try await click(44,493)
+        try await click(44,449)
+        try await click(44,500)
         precondition(m.picked.map(\.id) == ["spare"])
         try await snapshot("selected")
-        try await click(198,626)
+        m.select()
+        m.testOnly(m.accounts[1])
+        precondition(m.batch == ["spare"] && m.hasAll)
         try await waitForJob()
         precondition(m.count("match") == 1 && m.accounts[1].off)
         m.select()
         m.start()
+        for _ in 0..<500 where m.results["north"]?.kind != "waiting" { try await Task.sleep(for: .milliseconds(60)) }
+        precondition(m.results["north"]?.seconds == 300 && m.results["north"]?.reason == "HTTP 529")
+        m.retryNow("north")
         try await waitForJob()
+        precondition(m.results["north"]?.retried == true)
         precondition(m.completed == 5 && m.count("match") == 2 && m.count("mismatch") == 2 && m.count("unknown") == 1)
         try await snapshot("results")
+        precondition(m.models == ["gpt-5.6-luna", "gpt-6.3-astra"])
+        let score = m.results["studio"]!
+        precondition(score.topCandidates?.count == 3 && score.confidence != nil && (score.validNumbers ?? 0) > 0)
+        precondition(m.results["north"]?.topCandidates?.isEmpty == true && m.results["north"]?.confidence == nil)
+        try await click(160,320)
+        precondition(m.expanded.contains("work01") && m.hasAll)
+        try await snapshot("details")
+        let savedResults = m.results
+        m.testing = true
+        for a in m.accounts.prefix(3) { m.results[a.id] = Event(kind:"progress",question:2) }
+        precondition(m.count("progress") == 3)
+        try await snapshot("parallel")
+        m.testing = false
+        m.results = savedResults
+        precondition(FingerprintBarcode.bins([1,2,3,4,5],count:2) == [6,9])
+        let bank = m.scorer!
+        precondition(bank.profiles.count == 83)
+        let tiny = DotScorer(profiles:["a":[1,0],"b":[0,1],"c":[1,0],"d":[1,1]])
+        precondition(tiny.relatives("a").map { $0.0 } == ["c","d","b"])
+        precondition(DotScorer.favorites([1,4,2,4,3,2]) == [2,4,5,3,6])
+        func saveCard(_ name:String) throws {
+            let data = m.reportCard()!.png()!
+            let bitmap = NSBitmapImageRep(data:data)!
+            precondition(bitmap.pixelsWide == 1440 && bitmap.pixelsHigh > 600)
+            try data.write(to:URL(fileURLWithPath:CommandLine.arguments[1]+"/"+name+".png"))
+        }
+        try saveCard("report")
+        m.masked = true
+        precondition(!m.reportCard()!.lines.joined().contains(m.accounts[0].label))
+        m.masked = false
         try await snapshot("compact",compact:true)
         m.refresh()
         try await waitForJob()
         precondition(m.hasAll && m.completed == 5)
         m.start()
         m.stop()
-        precondition(!m.busy)
+        precondition(!m.busy && m.count("cancelled") == 5 && m.count("unknown") == 0)
+        precondition(m.hasResults && m.finished.count == 5)
+        let restored = Model(defaults: defaults)
+        restored.update(m.accounts)
+        precondition(restored.checkedAt.count == 5 && restored.anomalies == ["studio","north","extra"])
+        precondition(restored.batch.isEmpty && restored.hasResults && restored.finished.count == 5)
+        let dates = restored.checkedAt
+        var rows = m.accounts
+        rows[0] = Account(id: "work01", label: "new", plan: "pro", off: true, models: [m.target])
+        restored.update(rows)
+        precondition(restored.checkedAt == dates && !restored.selected.contains("work01"))
+        rows[1] = Account(id: "spare", label: "", plan: "", off: false, models: [])
+        restored.update(rows)
+        precondition(restored.results["spare"] == nil && restored.available.count == 4)
+        m.choose("gpt-5.6-luna")
+        precondition(m.picked.map(\.id) == ["studio"] && m.results.isEmpty)
+        m.concurrency = 1
+        m.start()
+        try await waitForJob()
+        precondition(m.count("match") == 1)
+        m.choose("gpt-6.3-astra")
+        precondition(m.results["studio"]?.kind == "mismatch")
+        m.choose("gpt-5.6-luna")
+        precondition(m.results["studio"]?.kind == "match")
+        print("Target selection, isolated history, clickable details and top 3 OK")
+        m.showDot = true
+        try await snapshot("dot")
+        precondition(panel.canBecomeKey)
+        let nums = (0..<300).map { String(($0 * $0) % 355 + 1) }.joined(separator: ",")
+        m.dotInput = "=== Q01 | demo ===\n\(nums)\n=== Q02 | demo ===\nAgent errored: fixture"
+        m.pasteAndParseDot()
+        for _ in 0..<500 where m.dotParsing { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(m.dotCollapsed && m.dotResults.first?.topCandidates.count == 3, m.dotError ?? "dot")
+        try saveCard("dotCard")
+        try await snapshot("dotResults")
+        try await click(160,269)
+        try await Task.sleep(for:.milliseconds(450))
+        let view = panel.contentView!
+        view.layoutSubtreeIfNeeded()
+        let expanded = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: expanded)
+        try expanded.representation(using: .png, properties: [:])!.write(to:
+            URL(fileURLWithPath: CommandLine.arguments[1] + "/expanded.png"))
+        try await click(85,212)
+        precondition(!m.dotCollapsed)
+        try await Task.sleep(for: .milliseconds(350))
+        guard let editor = panel.firstResponder as? NSTextView else { fatalError("Editor did not focus") }
+        editor.insertText("test", replacementRange: NSRange(location: 0, length: 0))
+        precondition(m.dotInput.hasPrefix("test"))
+        let selectAll = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "a",
+            charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0)!
+        precondition(panel.performKeyEquivalent(with: selectAll))
+        precondition(editor.selectedRange().length == editor.string.utf16.count)
+        print("Dot edit focus, input and Cmd+A OK")
+
+        m.lab = 1
+        try await snapshot("museum")
+        m.lab = 2
+        m.human = "7 17 42 123 19 42 89 211 17 7 343 5 3 11 22 42 32 50 1 2 188 99 222 87"
+        let human = HumanSample(m.human,bank:bank)
+        precondition(human.ready && human.top.count == 3 && human.histogram[41] == 3)
+        precondition(!HumanSample(m.human + " 356",bank:bank).ready)
+        precondition(!HumanSample("2 4",bank:bank).ready)
+        precondition(bank.rank(human.histogram,gptOnly:true).allSatisfy { $0.model.contains("gpt") })
+        try await snapshot("human")
+        try saveCard("humanCard")
+        var escaped = false
+        panel.dismiss = { escaped = true }
+        panel.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false, keyCode: 53)!)
+        precondition(escaped)
+        let orbit = Orbit(m, defaults: defaults)
+        precondition(!orbit.enabled)
+        let now = 100000.0
+        for count in [1,2,3,4,10] {
+            let pool = (0..<count).map { OrbitSlot(id: String($0), reset: 0, stale: false) }
+            var records = [String:OrbitRecord]()
+            let gap = 18000.0 / Double(count)
+            for i in 0..<(count*8) {
+                let t = now + gap*Double(i)
+                let plan = OrbitPlan(pool, records, now: t)
+                precondition(plan.due == String(i % count))
+                records[plan.due!] = OrbitRecord(last: t, heldUntil: t+18000)
+                precondition(OrbitPlan(pool, records, now: t+1).due == nil)
+            }
+        }
+        orbit.toggle()
+        for _ in 0..<200 where orbit.lastEvent.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        precondition(orbit.pending == ["work01"], orbit.status + orbit.lastEvent)
+        orbit.toggle()
+        orbit.flag("studio", "Astra 指纹异常 · gpt-5.6-luna")
+        let restoredOrbit = Orbit(m, defaults: defaults)
+        precondition(restoredOrbit.pending.count == 2)
+        let slots = [OrbitSlot(id:"work01",reset:0,stale:false),OrbitSlot(id:"extra",reset:0,stale:false)]
+        precondition(OrbitPlan(slots,restoredOrbit.records,now:now).count == 1)
+        for open in [false,true] {
+            let v = NSHostingView(rootView: RiskCard(orbit: restoredOrbit, ids: restoredOrbit.pending, expanded: open, inset: 30))
+            panel.contentView = v
+            panel.setContentSize(NSSize(width:open ? 396 : 224, height:open ? 215 : 61))
+            try await Task.sleep(for: .milliseconds(150))
+            v.layoutSubtreeIfNeeded()
+            let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+            v.cacheDisplay(in:v.bounds,to:rep)
+            try rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[1]+(open ? "/risks.png" : "/slim.png")))
+        }
+        restoredOrbit.acknowledge("studio")
+        restoredOrbit.flag("studio","Astra 指纹异常 · gpt-5.6-luna")
+        precondition(restoredOrbit.pending == ["work01"] && restoredOrbit.risks.count == 2)
+        restoredOrbit.restore("work01")
+        precondition(restoredOrbit.pending.isEmpty && restoredOrbit.risks == ["studio"])
+        print("Orbit cadence, three Luna probes + automatic risk, persistence, acknowledgement and recovery OK")
+        print("Single account, history, off change, unsupported removal, Dot bank, collapse and Esc OK")
         print("Swift selection, off-only, all, results, refresh and cancellation OK")
     }
 }

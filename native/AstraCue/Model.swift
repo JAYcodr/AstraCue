@@ -4,14 +4,36 @@ import SwiftUI
 
 struct Account: Codable, Identifiable, Equatable {
     let id, label, plan: String
-    let off, supported: Bool
+    let off: Bool
+    let models: [String]
 }
 
-struct Event: Decodable {
+struct Candidate: Codable {
+    let model: String
+    let score: Double
+    let probability: Double?
+
+    var display: String {
+        probability.map { String(format: "%.2f%%", 100 * $0) } ?? String(format: "分数 %.3f", score)
+    }
+}
+
+struct Event: Codable {
     var kind: String
+    var model: String?
+    var confidence: Double?
+    var topCandidates: [Candidate]?
+    var validNumbers: Int?
+
+    var scoreText: String {
+        let value = confidence.map { String(format: "%.2f%%", 100 * $0) } ?? "暂无"
+        let count = validNumbers.map(String.init) ?? "—"
+        return "库内置信度 \(value) · 有效数字 \(count)"
+    }
     var accounts: [Account]? = nil
     var id: String? = nil
     var question: Int? = nil
+    var seconds: Int?, retried: Bool?, deadline: Date?
     var reason: String? = nil
     var prediction: String? = nil
 }
@@ -19,6 +41,9 @@ struct Event: Decodable {
 private struct Command: Encodable {
     struct Pick: Encodable { let id: String; let off: Bool }
     let action: String
+    let model: String
+    let retry = true
+    let concurrency: Int
     let selected: [Pick]
 }
 
@@ -27,11 +52,16 @@ func explanation(_ reason: String?) -> String {
     case "address": return "无法读取 magpie 的本机地址"
     case "connection": return "连接失败，请先打开 magpie"
     case "inventory": return "账号清单异常，请刷新"
+    case "overloaded": return "上游过载"
+    case "HTTP 503": return "上游暂不可用 · HTTP 503"
+    case "HTTP 502": return "网关异常 · HTTP 502"
+    case "HTTP 408","HTTP 504","HTTP 524": return "请求超时 · " + (reason ?? "")
     case "timeout": return "请求超时"
     case "changed": return "账号状态有变，请刷新"
     case "incomplete": return "回答不完整"
     case "challenge": return "无法生成测试题"
     case "score", "evidence": return "有效样本或置信度不足"
+    case "model": return "本地指纹库未覆盖此模型，请刷新"
     case "bank": return "本地指纹库校验失败"
     case "HTTP 401", "HTTP 403": return "访问受限 · " + (reason ?? "")
     case "HTTP 429": return "请求受限 · HTTP 429"
@@ -58,15 +88,112 @@ final class Model: ObservableObject {
     @Published var copied = false
     @Published var showDot = false
     @Published var dotPreset: DotPreset = .all
-    @Published var dotInput = ""
+    @Published var dotQuestions = 2
+    @Published var dotCollapsed = false
+    @Published var dotLoading = false
+    @Published var dotParsing = false
+    @Published var dotInput = "" {
+        didSet {
+            guard oldValue != dotInput else { return }
+            analysis?.cancel()
+            dotParsing = false
+            dotResults = []
+            dotError = nil
+            dotCollapsed = false
+        }
+    }
     @Published var dotResults = [DotModelResult]()
     @Published var dotPromptCopied = false
     @Published var dotReportCopied = false
     @Published var dotError: String?
-    private let dotScorer = DotScorer()
+    @Published var scorer: DotScorer?
+    @Published var gptOnly = false
+    @Published var lab = 0
+    @Published var human = ""
+    @Published var locate: String?
+    @Published var pulse = Date.distantPast
+    @Published var imageCopied = false
+    @Published var sound = UserDefaults.standard.bool(forKey: "sonar") {
+        didSet { UserDefaults.standard.set(sound, forKey: "sonar"); Sonar.shared.toggle(sound) }
+    }
+    private var bank: Task<DotScorer, Error>?
+    private var analysis: Task<Void, Never>?
+    private var resets = [ReferenceWritableKeyPath<Model, Bool>: Task<Void, Never>]()
+    @Published var orbitRisks = [String:String]()
+    var beforeCheck: (() -> Void)?
+    var orbitMenu: (() -> Void)?
+    var finishedCheck: ((Event) -> Void)?
+    @Published var orbitOn = false
+    var statusChanged: (() -> Void)?
+    private struct Record: Codable {
+        let event: Event
+        let date: Date
+    }
+    private let defaults: UserDefaults
+    private static let initialModel = "gpt-6.3-astra"
+    @Published private(set) var target: String
+    @Published private(set) var models = [String]()
+    @Published var concurrency = 3
+    @Published var expanded = Set<String>()
+    private var histories: [String: [String: Record]]
+    private var history: [String: Record] {
+        get { histories[target] ?? [:] }
+        set { histories[target] = newValue }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        target = defaults.string(forKey: "selectedModel") ?? Self.initialModel
+        let decoder = JSONDecoder()
+        histories = (try? decoder.decode([String: [String: Record]].self,
+                                          from: defaults.data(forKey: "modelHistories") ?? Data())) ?? [:]
+        if histories.isEmpty, let old = defaults.data(forKey: "astraHistory") {
+            histories[Self.initialModel] = try? decoder.decode([String: Record].self, from: old)
+        }
+    }
+
+    private func saveHistory() {
+        guard let data = try? JSONEncoder().encode(histories) else { return }
+        defaults.set(data, forKey: "modelHistories")
+        defaults.removeObject(forKey: "astraHistory")
+    }
+
+    func supports(_ account: Account) -> Bool { account.models.contains(target) }
+
+    func choose(_ model: String) {
+        feedback()
+        guard !busy, model != target, models.contains(model) else { return }
+        target = model
+        defaults.set(model, forKey: "selectedModel")
+        restoreTarget()
+        selectInitial(accounts)
+        error = nil
+        statusChanged?()
+    }
+
+    private func restoreTarget() {
+        batch.removeAll()
+        expanded.removeAll()
+        results = history.mapValues(\.event)
+        checkedAt = history.mapValues(\.date)
+    }
+
+    var anomalies: Set<String> {
+        Set(available.filter { ["mismatch", "unknown"].contains(results[$0.id]?.kind) }.map(\.id))
+    }
+    var hasRecent: Bool { results.values.contains { ["match","mismatch","unknown"].contains($0.kind) } }
+
+    private var control: FileHandle?
+    func retryNow(_ id: String) {
+        guard let control, let event = results[id], event.kind == "waiting", let question = event.question else { return }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: ["action":"retry", "id":id, "question":question])
+            try control.write(contentsOf: data + Data([10]))
+        } catch { self.error = "立即重试失败，仍会按时重试" }
+    }
     private var worker: Process?
 
-    var available: [Account] { accounts.filter { $0.supported } }
+    var available: [Account] { accounts.filter { supports($0) } }
     var picked: [Account] { available.filter { selected.contains($0.id) } }
     var pickedOff: Int { picked.filter { $0.off }.count }
     var hasAll: Bool { !available.isEmpty && picked.count == available.count }
@@ -78,7 +205,7 @@ final class Model: ObservableObject {
         let off = available.filter { $0.off }
         return !off.isEmpty && selected == Set(off.map(\.id))
     }
-    var hasResults: Bool { !batch.isEmpty && completed > 0 }
+    var hasResults: Bool { !finished.isEmpty }
     var completed: Int { count("match") + count("mismatch") + count("unknown") }
     var progressFraction: Double {
         guard !batch.isEmpty else { return 0 }
@@ -87,7 +214,7 @@ final class Model: ObservableObject {
         for id in batch {
             switch results[id]?.kind {
             case "match", "mismatch", "unknown": done += 3
-            case "progress": done += Double(max(0, (results[id]?.question ?? 1) - 1))
+            case "waiting", "progress": done += Double(max(0, (results[id]?.question ?? 1) - 1))
             default: break
             }
         }
@@ -101,80 +228,129 @@ final class Model: ObservableObject {
     }
     func count(_ state: String) -> Int { batch.filter { results[$0]?.kind == state }.count }
 
+    // A retry can temporarily replace the displayed event with a queue or progress event.
+    func lastResult(_ id: String) -> Event? {
+        if let current = results[id], ["match","mismatch","unknown"].contains(current.kind) { return current }
+        return history[id]?.event
+    }
+    var finished: [Account] { available.filter { lastResult($0.id) != nil } }
+    var totals: String {
+        func n(_ kind: String) -> Int { finished.filter { lastResult($0.id)?.kind == kind }.count }
+        return "匹配 \(n("match")) / 不匹配 \(n("mismatch")) / 待确认 \(n("unknown"))"
+    }
     func copySummary() {
-        guard !batch.isEmpty else { return }
-        var lines = ["AstraCue · GPT-6.3 Astra 指纹结果（匹配 \(count("match")) / 不匹配 \(count("mismatch")) / 待确认 \(count("unknown"))）"]
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        for a in accounts where batch.contains(a.id) {
-            let r = results[a.id]
-            let tag: String
-            switch r?.kind {
-            case "match": tag = "匹配"
-            case "mismatch": tag = "不匹配"
-            case "unknown": tag = "待确认"
-            case "progress": tag = "测试中"
-            case "queue": tag = "排队中"
-            default: tag = "-"
-            }
-            let detail = r?.reason.map { explanation($0) } ?? r?.prediction ?? ""
-            let time = checkedAt[a.id].map { formatter.string(from: $0) } ?? ""
-            let offTag = a.off ? " [已停用]" : ""
-            let extra = [detail, time].filter { !$0.isEmpty }.joined(separator: " · ")
-            lines.append("- \(displayName(for: a))\(offTag): \(tag)" + (extra.isEmpty ? "" : "（\(extra)）"))
+        guard hasResults else { return }
+        let rows = finished
+        var lines = ["AstraCue · \(target) · 已测 \(rows.count) · " + totals]
+        lines += rows.map { rowText($0, latest: true) }
+        copy(lines.joined(separator: "\n"))
+        flash(\.copied)
+    }
+
+    func rowText(_ a: Account, latest: Bool = false) -> String {
+        let r = latest ? lastResult(a.id) : results[a.id]
+        let tag: String
+        switch r?.kind {
+        case "match": tag = "匹配"
+        case "mismatch": tag = "不匹配"
+        case "unknown": tag = "待确认"
+        case "progress": tag = "测试中"
+        case "cancelled": tag = "已停止"
+        case "waiting": tag = "等待重试"
+        case "queue": tag = "排队中"
+        default: tag = "-"
         }
+        let detail = r?.reason.map { explanation($0) } ?? r?.prediction ?? ""
+        let time = (latest ? history[a.id]?.date ?? checkedAt[a.id] : checkedAt[a.id]).map { $0.formatted(date: .numeric, time: .shortened) } ?? ""
+        let offTag = a.off ? " [已停用]" : ""
+        let extra = [detail, time].filter { !$0.isEmpty }.joined(separator: " · ")
+        var lines = [""]
+        if let r, r.validNumbers != nil {
+            lines += [r.scoreText] + (r.topCandidates ?? []).map { "\($0.model) · \($0.display)" }
+        }
+        return "- [\(target)] \(displayName(for: a))\(offTag): \(tag)" + (extra.isEmpty ? "" : "（\(extra)）") + lines.joined(separator: "\n  ")
+    }
+
+    func copy(_ text: String) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
-        copied = true
-        Task {
-            try? await Task.sleep(for: .seconds(1.8))
-            copied = false
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    func flash(_ key: ReferenceWritableKeyPath<Model, Bool>) {
+        resets[key]?.cancel()
+        self[keyPath: key] = true
+        resets[key] = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1.8)) } catch { return }
+            self?[keyPath: key] = false
         }
     }
 
     func copyDotPrompt() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(dotPreset.buildPrompt(), forType: .string)
-        dotPromptCopied = true
+        copy(dotPreset.buildPrompt(questions: dotQuestions))
+        flash(\.dotPromptCopied)
+    }
+
+    func prepareDot() {
+        guard bank == nil else { return }
+        dotLoading = true
+        let task = Task.detached(priority: .userInitiated) { try DotScorer.loadBank() }
+        bank = task
         Task {
-            try? await Task.sleep(for: .seconds(1.8))
-            dotPromptCopied = false
+            defer { dotLoading = false }
+            do { scorer = try await task.value }
+            catch {
+                bank = nil
+                dotError = "指纹库加载失败，解析时将重试"
+            }
         }
     }
 
-    func pasteAndParseDot() {
-        if let text = NSPasteboard.general.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            dotInput = text
+    func pasteAndParseDot(append: Bool = false) {
+        if dotInput.isEmpty || append {
+            guard let text = NSPasteboard.general.string(forType: .string),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                dotError = "剪贴板没有文本"
+                return
+            }
+            if append {
+                guard let merged = DotScorer.merging(dotInput, text) else {
+                    dotError = "剪贴板未识别到分段，已保留原文"
+                    return
+                }
+                dotInput = merged
+            } else { dotInput = text }
         }
         parseDot()
     }
 
     func parseDot() {
+        prepareDot()
+        guard let bank else { return }
+        analysis?.cancel()
+        dotParsing = true
         dotError = nil
-        if let err = dotScorer.loadError {
-            dotError = err
-            return
-        }
-        let parsed = dotScorer.parseAndScore(dotInput)
-        dotResults = parsed
-        if parsed.isEmpty {
-            dotError = "未识别到 `=== Q编号 | 模型名 ===` 分段"
+        let scope = gptOnly
+        let input = dotInput
+        analysis = Task {
+            defer { if !Task.isCancelled { dotParsing = false } }
+            guard let scorer = try? await bank.value, !Task.isCancelled else { return }
+            let parsed = await Task.detached(priority: .userInitiated) { scorer.parseAndScore(input, gptOnly: scope) }.value
+            guard !Task.isCancelled else { return }
+            dotResults = parsed
+            dotCollapsed = !parsed.isEmpty
+            if parsed.isEmpty { dotError = "未识别到 === Q编号 | 模型名 === 分段" }
         }
     }
 
     func copyDotReport() {
         guard !dotResults.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(DotScorer.reportText(for: dotResults), forType: .string)
-        dotReportCopied = true
-        Task {
-            try? await Task.sleep(for: .seconds(1.8))
-            dotReportCopied = false
-        }
+        copy(DotScorer.reportText(for: dotResults))
+        flash(\.dotReportCopied)
     }
 
     func toggle(_ a: Account) {
-        guard !busy, a.supported else { return }
+        feedback()
+        guard !busy, supports(a) else { return }
         if !selected.insert(a.id).inserted { selected.remove(a.id) }
     }
 
@@ -186,71 +362,128 @@ final class Model: ObservableObject {
     func update(_ rows: [Account]) {
         let previous = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
         accounts = rows
-        if !imported {
-            selectInitial(rows)
-        } else {
-            selected = Set(rows.filter { $0.supported && selected.contains($0.id) && previous[$0.id]?.off == $0.off }.map(\.id))
+        models = Set(rows.flatMap(\.models)).sorted()
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.models) })
+        for (model, records) in histories {
+            histories[model] = records.filter { byID[$0.key]?.contains(model) == true }
         }
-        let unchanged = Set(rows.filter { previous[$0.id] == $0 }.map(\.id))
-        results = results.filter { unchanged.contains($0.key) }
-        batch.formIntersection(unchanged)
-        checkedAt = checkedAt.filter { unchanged.contains($0.key) }
+        saveHistory()
+        let changed = !models.contains(target)
+        if changed, let first = models.first {
+            target = models.contains(Self.initialModel) ? Self.initialModel : first
+        }
+        if !imported || changed {
+            restoreTarget()
+            if !imported { selectInitial(rows) } else { selected.removeAll() }
+        } else {
+            selected = Set(rows.filter { supports($0) && selected.contains($0.id) && previous[$0.id]?.off == $0.off }.map(\.id))
+        }
+        let supported = Set(available.map(\.id))
+        expanded.formIntersection(supported)
+        results = results.filter { supported.contains($0.key) }
+        batch.formIntersection(supported)
+        checkedAt = checkedAt.filter { supported.contains($0.key) }
+        statusChanged?()
         imported = !rows.isEmpty
-        error = rows.isEmpty ? "magpie 里没有 Codex 账号" : nil
+        error = rows.isEmpty ? "magpie 里没有 Codex 账号" : models.isEmpty ? "账号与本地指纹库没有共同模型" : nil
     }
 
     private func selectInitial(_ rows: [Account]) {
-        selected = Set(rows.filter { !$0.off && $0.supported }.map(\.id))
+        selected = Set(rows.filter { !$0.off && supports($0) }.map(\.id))
     }
 
-    func refresh() { launch(check: false) }
-    func start() { launch(check: true) }
+    func refresh() { launch([]) }
+    func start() { if !picked.isEmpty { launch(picked) } }
+    func testOnly(_ account: Account) {
+        guard supports(account), accounts.contains(account) else { return }
+        launch([account])
+    }
 
-    private func launch(check: Bool) {
-        guard !busy, !check || !picked.isEmpty else { return }
+    private func launch(_ targets: [Account]) {
+        if !targets.isEmpty { feedback(.levelChange) }
+        guard !busy else { return }
+        let check = !targets.isEmpty
+        if check { beforeCheck?() }
         let job = Process(), input = Pipe(), output = Pipe()
         job.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("astra-check")
         job.standardInput = input
         job.standardOutput = output
-        job.standardError = FileHandle.nullDevice
+        let diagnostics = Pipe()
+        job.standardError = diagnostics
         let command = Command(action: check ? "check" : "list",
-                              selected: check ? picked.map { .init(id: $0.id, off: $0.off) } : [])
+                              model: target, concurrency: concurrency,
+                              selected: targets.map { .init(id: $0.id, off: $0.off) })
         do {
             let data = try JSONEncoder().encode(command)
+            // A stopped or failed helper may close stdin before our first write.
+            _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             try job.run()
             worker = job
             busy = true
             testing = check
             error = nil
             if check {
-                batch = selected
+                batch = Set(targets.map(\.id))
+                expanded.subtract(batch)
                 for id in batch {
                     checkedAt[id] = nil
                     results[id] = Event(kind: "queue")
                 }
             }
+            statusChanged?()
+            let tail = Task.detached {
+                var buffer = Data()
+                let handle = diagnostics.fileHandleForReading
+                while let chunk = try? handle.read(upToCount: 4096), !chunk.isEmpty {
+                    buffer.append(chunk)
+                    buffer = Data(buffer.suffix(512))
+                }
+                return String(decoding: buffer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             Task {
+                guard worker === job else { return }
+                var failure: String? = "worker"
                 do {
-                    try input.fileHandleForWriting.write(contentsOf: data)
-                    try input.fileHandleForWriting.close()
+                    try input.fileHandleForWriting.write(contentsOf: data + Data([10]))
+                    if check { control = input.fileHandleForWriting } else { try input.fileHandleForWriting.close() }
+                    let decoder = JSONDecoder()
+                    decoder.keyDecodingStrategy = .convertFromSnakeCase
                     for try await line in output.fileHandleForReading.bytes.lines {
                         guard worker === job else { return }
-                        let event = try JSONDecoder().decode(Event.self, from: Data(line.utf8))
+                        var event = try decoder.decode(Event.self, from: Data(line.utf8))
                         switch event.kind {
                         case "accounts": update(event.accounts ?? [])
-                        case "end": finish(nil); return
-                        case "error": finish(event.reason ?? "worker"); return
+                        case "end": failure = nil
+                        case "error": failure = event.reason ?? "worker"
                         default:
-                            if let id = event.id, batch.contains(id) {
+                            if event.model == target, let id = event.id, batch.contains(id) {
+                                pulse = Date()
+                                if event.kind == "progress" { Sonar.shared.play([930]) }
+                                if ["match","mismatch"].contains(event.kind) {
+                                    feedback(event.kind == "match" ? .alignment : .levelChange)
+                                    if event.kind == "mismatch" { Sonar.shared.play([168], duration: 0.16) }
+                                }
+                                if event.kind == "waiting" { event.deadline = Date().addingTimeInterval(Double(event.seconds ?? 300)) }
                                 results[id] = event
-                                if event.kind != "progress" { checkedAt[id] = Date() }
+                                if !["waiting","progress"].contains(event.kind) {
+                                    let now = Date()
+                                    checkedAt[id] = now
+                                    history[id] = Record(event: event, date: now)
+                                    saveHistory()
+                                    finishedCheck?(event)
+                                    statusChanged?()
+                                }
                             }
                         }
                     }
-                } catch {}
-                if worker === job {
+                } catch {
                     if job.isRunning { job.terminate() }
-                    finish("worker")
+                    failure = "worker"
+                }
+                let detail = await tail.value
+                if worker === job {
+                    finish(failure)
+                    if failure != nil && !detail.isEmpty { self.error = explanation(failure) + " · " + detail }
                 }
             }
         } catch { self.error = explanation(nil) }
@@ -263,13 +496,26 @@ final class Model: ObservableObject {
 
     private func finish(_ reason: String?) {
         if testing {
-            for id in batch where ["progress", "queue"].contains(results[id]?.kind ?? "") {
-                results[id] = Event(kind: "unknown", reason: reason ?? "worker")
+            if !batch.isEmpty && count("match") == batch.count { Sonar.shared.play([550,825], duration: 0.1) }
+            for id in batch where ["progress", "waiting", "queue"].contains(results[id]?.kind ?? "") {
+                if reason == "cancel" {
+                    results[id] = Event(kind: "cancelled")
+                } else {
+                    let event = Event(kind: "unknown", reason: reason ?? "worker")
+                    let now = Date()
+                    results[id] = event
+                    checkedAt[id] = now
+                    history[id] = Record(event: event, date: now)
+                }
             }
         }
         if let reason { error = explanation(reason) }
+        saveHistory()
+        try? control?.close()
+        control = nil
         worker = nil
         busy = false
         testing = false
+        statusChanged?()
     }
 }

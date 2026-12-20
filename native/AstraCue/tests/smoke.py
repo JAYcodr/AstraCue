@@ -13,6 +13,7 @@ ids = ['work01','spare','studio','north','extra']
 calls = []
 
 class Handler(BaseHTTPRequestHandler):
+    warming = False
     def log_message(self,*args):
         pass
 
@@ -22,16 +23,32 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(body).encode())
 
     def do_GET(self):
+        if self.path.startswith('/v1/magpie/quotas'):
+            Handler.warming = True
+            self.reply(dict(data=[dict(provider='codex',pin='codex/work01',windows=[dict(name='5 hours',used=0)])]))
+            return
         assert self.path == '/v1/magpie/accounts?provider=codex&models=1'
         self.reply(dict(data=[dict(id=v, label=v+'.astracue.test@example.com', plan='plus', on=i in (0,2),
-                                   provider='codex', pin='codex/'+v, kind='account', models=['gpt-6.3-astra'])
+                                   provider='codex', pin='codex/'+v, kind='account', models=['gpt-6.3-astra','outside'] + (['gpt-6-luna'] if Handler.warming and i==0 else []) + (['codex/gpt-5.6-luna'] if i==2 else []))
                               for i,v in enumerate(ids)]))
 
     def do_POST(self):
+        if self.path.startswith('/v1/magpie/quotas'):
+            Handler.warming = True
+            self.reply(dict(data=[dict(provider='codex',pin='codex/work01',windows=[dict(name='5 hours',used=0)])]))
+            return
         assert self.path == '/v1/responses'
         data=json.loads(self.rfile.read(int(self.headers['content-length'])))
-        assert data['model']=='codex/gpt-6.3-astra'
+        if data['model']=='codex/gpt-6-luna':
+            assert self.headers['X-Magpie-Account']=='codex/work01'
+            calls.append('orbit')
+            self.reply(dict(status='completed',output=[dict(type='message',role='assistant',content=[dict(type='output_text',text=answers['gpt-5.6-luna'][calls.count('orbit')-1])])]))
+            return
+        assert data['model'] in ('codex/gpt-6.3-astra','codex/gpt-5.6-luna')
         key = self.headers['X-Magpie-Account'].split('/')[1]
+        if data['model']=='codex/gpt-5.6-luna':
+            assert key=='studio'
+            key='luna'
         calls.append(key)
         if key=='north':
             self.send_error(529)
@@ -47,5 +64,9 @@ with tempfile.TemporaryDirectory() as home, HTTPServer(('127.0.0.1',0),Handler) 
     threading.Thread(target=server.serve_forever,daemon=True).start()
     subprocess.run([binary,output],env=dict(os.environ, HOME=home, ASTRACUE_TEST='fixture'),check=True,timeout=85)
     server.shutdown()
-    assert calls == ['spare']*3 + [k for k in ids for _ in range(1 if k=='north' else 3)], calls
+    assert calls[-3:]==['orbit']*3 and calls.count('orbit')==3, calls
+    print(len(calls),'pinned requests including three Luna 6 warm-up prompts OK')
+    del calls[-3:]
+    assert calls[:3]==['spare']*3 and calls[-3:]==['luna']*3, calls
+    assert sorted(calls[3:-3]) == sorted(k for k in ids for _ in range(2 if k=='north' else 3)), calls
     print(len(calls), 'pinned requests OK')

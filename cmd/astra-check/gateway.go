@@ -20,17 +20,17 @@ import (
 )
 
 const (
-	model     = "gpt-6.3-astra"
-	qualified = "codex/" + model
-	inventory = "/v1/magpie/accounts?provider=codex&models=1"
+	defaultModel = "gpt-6.3-astra"
+	inventory    = "/v1/magpie/accounts?provider=codex&models=1"
 )
 
 type account struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	Plan      string `json:"plan"`
-	Off       bool   `json:"off"`
-	Supported bool   `json:"supported"`
+	ID        string   `json:"id"`
+	Label     string   `json:"label"`
+	Plan      string   `json:"plan"`
+	Off       bool     `json:"off"`
+	Models    []string `json:"models"`
+	Supported bool     `json:"supported"`
 }
 
 type gateway struct {
@@ -88,20 +88,23 @@ func (g gateway) request(ctx context.Context, path, id string, body []byte) ([]b
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", res.StatusCode)
+		return nil, &httpFailure{fmt.Errorf("HTTP %d", res.StatusCode), retryAfter(res.Header.Get("Retry-After"))}
 	}
 	const limit = 4 << 20
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if ctx.Err() != nil {
 		return nil, errors.New("timeout")
 	}
-	if err != nil || len(raw) > limit {
+	if err != nil {
+		return nil, errors.New("connection")
+	}
+	if len(raw) > limit {
 		return nil, errors.New("incomplete")
 	}
 	return raw, nil
 }
 
-func (g gateway) list(ctx context.Context) ([]account, error) {
+func (g gateway) list(ctx context.Context, covers func(string) bool) ([]account, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	raw, err := g.request(ctx, inventory, "", nil)
@@ -132,7 +135,15 @@ func (g gateway) list(ctx context.Context) ([]account, error) {
 			return nil, invalid
 		}
 		seen[key] = true
-		supported := slices.Contains(row.Models, model) || slices.Contains(row.Models, qualified)
+		models := []string{}
+		for _, name := range row.Models {
+			name = strings.TrimPrefix(name, "codex/")
+			if covers(name) {
+				models = append(models, name)
+			}
+		}
+		slices.Sort(models)
+		models = slices.Compact(models)
 		label := strings.TrimSpace(row.Label)
 		if label == "" {
 			label = row.User
@@ -140,7 +151,7 @@ func (g gateway) list(ctx context.Context) ([]account, error) {
 		if label == "" {
 			label = id
 		}
-		out = append(out, account{id, label, row.Plan, !*row.On, supported})
+		out = append(out, account{id, label, row.Plan, !*row.On, models, slices.Contains(models, defaultModel)})
 	}
 	return out, nil
 }

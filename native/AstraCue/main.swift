@@ -4,13 +4,65 @@ import AppKit
 @MainActor
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model = Model()
-    let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    lazy var orbit = Orbit(model)
+    lazy var notch = RiskNotch(orbit)
+
+    @objc func toggleOrbit() {
+        orbit.toggle()
+        model.orbitOn = orbit.enabled
+    }
+    @objc func restoreOrbit(_ item: NSMenuItem) {
+        if let id = item.representedObject as? String { orbit.restore(id) }
+    }
+    @objc func reviewOrbit(_ item: NSMenuItem) {
+        if let id = item.representedObject as? String { orbit.review(id, test: item.tag == 1) }
+    }
+    @objc func ackOrbit(_ item: NSMenuItem) {
+        if let id = item.representedObject as? String { orbit.acknowledge(id) }
+    }
+    func addOrbit(_ menu: NSMenu) {
+        let toggle = menu.addItem(withTitle: "Orbit · Luna 6 自动预热", action: #selector(toggleOrbit), keyEquivalent: "")
+        toggle.state = orbit.enabled ? .on : .off
+        toggle.target = self
+        menu.addItem(withTitle: orbit.enabled ? orbit.status : "每个窗口 3 条 Luna 6 请求，会消耗额度", action: nil, keyEquivalent: "")
+        if !orbit.lastEvent.isEmpty { menu.addItem(withTitle: orbit.lastEvent, action: nil, keyEquivalent: "") }
+        for id in orbit.risks {
+            let entry = menu.addItem(withTitle: "⚠ " + orbit.name(id) + " · 已暂停", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            sub.addItem(withTitle: orbit.records[id]?.risk ?? "", action: nil, keyEquivalent: "")
+            func action(_ title: String, _ sel: Selector, tag: Int = 0) {
+                let i = sub.addItem(withTitle: title, action: sel, keyEquivalent: "")
+                i.target = self
+                i.representedObject = id
+                i.tag = tag
+            }
+            action("查看详情", #selector(reviewOrbit(_:)))
+            action("6.3 Astra 复检（消耗额度）", #selector(reviewOrbit(_:)), tag: 1)
+            if orbit.pending.contains(id) { action("已知晓，继续暂停", #selector(ackOrbit(_:))) }
+            action("重新加入预热池", #selector(restoreOrbit(_:)))
+            entry.submenu = sub
+        }
+    }
+    @objc func movedScreen() { notch.reposition() }
+    @objc func woke() {
+        notch.reposition()
+        if orbit.enabled { orbit.start() }
+    }
+    let panel = CuePanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     var item: NSStatusItem!
     var compact = false
     var monitor: Any?
     var revision = 0
-    var fullOrigin: NSPoint?
-    var compactOrigin: NSPoint?
+    var hosting: NSHostingView<AnyView>?
+    var renderedCompact: Bool?
+    var originKey: String { compact ? "compactOrigin" : "fullOrigin" }
+
+    func updateStatus() {
+        item.length = model.testing ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        item.button?.imagePosition = model.testing ? .imageLeading : .imageOnly
+        item.button?.title = model.testing ? " \(model.completed)/\(model.batch.count)" : ""
+        item.button?.toolTip = "AstraCue · 左键打开，右键更多 · 本轮不匹配 \(model.count("mismatch"))"
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Dial.registerFonts()
@@ -22,6 +74,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.target = self
             button.action = #selector(toggle)
         }
+        model.statusChanged = { [weak self] in self?.updateStatus() }
+        panel.dismiss = { [weak self] in self?.hide() }
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -37,12 +91,31 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self, self.panel.isVisible, !self.model.pinned else { return }
             self.hide()
         }
+        model.orbitOn = orbit.enabled
+        model.orbitMenu = { [weak self] in
+            guard let self else { return }
+            let menu = NSMenu()
+            self.addOrbit(menu)
+            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        }
+        orbit.showPanel = { [weak self] in self?.model.lab = 0; self?.full() }
+        orbit.changed = { [weak self] in
+            guard let self else { return }
+            self.model.orbitRisks = self.orbit.records.compactMapValues(\.risk)
+            self.notch.sync()
+        }
+        model.beforeCheck = { [weak self] in self?.orbit.manualWillStart() }
+        model.finishedCheck = { [weak self] in self?.orbit.manual($0) }
+        NotificationCenter.default.addObserver(self, selector: #selector(movedScreen), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         show()
+        model.refresh()
+        orbit.start()
     }
 
     func windowDidMove(_ notification: Notification) {
         guard panel.isVisible else { return }
-        if compact { compactOrigin = panel.frame.origin } else { fullOrigin = panel.frame.origin }
+        UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: originKey)
     }
 
     @objc func toggle() {
@@ -51,8 +124,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             menu.addItem(withTitle: "账号面板", action: #selector(full), keyEquivalent: "").target = self
             menu.addItem(withTitle: "贴顶快览", action: #selector(mini), keyEquivalent: "").target = self
             if model.hasResults {
-                menu.addItem(withTitle: "复制本轮结果", action: #selector(copyResults), keyEquivalent: "").target = self
+                menu.addItem(withTitle: "复制已测结果", action: #selector(copyResults), keyEquivalent: "").target = self
             }
+            menu.addItem(.separator())
+            addOrbit(menu)
             menu.addItem(.separator())
             menu.addItem(withTitle: "退出 AstraCue", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             item.menu = menu
@@ -65,16 +140,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func full() { compact = false; show() }
 
     func show() {
+        HoverHelp.shared.dismiss()
         revision += 1
-        let screen = item.button?.window?.screen ?? NSScreen.main
+        let saved = UserDefaults.standard.string(forKey: originKey).map(NSPointFromString)
+        let screen = NSScreen.screens.first { screen in
+            saved.map { screen.visibleFrame.contains($0) } ?? false
+        } ?? item.button?.window?.screen ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
-        let width = min(visible.width - 20, compact ? 560 : 388)
-        let height = min(visible.height - 18, compact ? 158 : 668)
+        let width = min(visible.width - 20, compact ? 422 : 388)
+        let height = min(visible.height - 18, compact ? 84 : 668)
         let defaultOrigin = NSPoint(
             x: compact ? visible.midX - width/2 : visible.maxX - width - 12,
             y: visible.maxY - height - (compact ? 0 : 10)
         )
-        let saved = compact ? compactOrigin : fullOrigin
         let origin: NSPoint
         if let saved,
            saved.x >= visible.minX - 40, saved.x + width <= visible.maxX + 40,
@@ -84,17 +162,26 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             origin = defaultOrigin
         }
         let rect = NSRect(origin: origin, size: NSSize(width: width, height: height))
-        let view = PanelContent(compact: compact, switchMode: { [weak self] in
-            guard let self else { return }
-            self.compact.toggle()
-            self.show()
-        }, hide: { [weak self] in self?.hide() })
-            .environmentObject(model).frame(width: width, height: height)
-        let hosting = NSHostingView(rootView: view)
-        hosting.sizingOptions = []
-        panel.contentView = hosting
-        panel.setFrame(rect, display: true)
+        if renderedCompact != compact || panel.frame.size != rect.size {
+            let view = PanelContent(compact: compact, switchMode: { [weak self] in
+                guard let self else { return }
+                self.compact.toggle()
+                self.show()
+            }, hide: { [weak self] in self?.hide() })
+                .environmentObject(model).frame(width: width, height: height)
+            if let hosting {
+                hosting.rootView = AnyView(view)
+            } else {
+                let host = NSHostingView(rootView: AnyView(view))
+                host.sizingOptions = []
+                hosting = host
+                panel.contentView = host
+            }
+            renderedCompact = compact
+        }
+        if panel.frame != rect { panel.setFrame(rect, display: true) }
         panel.alphaValue = Theme.reduceMotion ? 1 : 0
+        panel.becomesKeyOnlyIfNeeded = true
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup {
             $0.duration = Theme.reduceMotion ? 0 : 0.16
@@ -104,6 +191,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func hide() {
+        HoverHelp.shared.dismiss()
         revision += 1
         let stamp = revision
         NSAnimationContext.runAnimationGroup {
@@ -121,6 +209,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
     func applicationWillTerminate(_ notification: Notification) {
+        orbit.stop()
         if let monitor { NSEvent.removeMonitor(monitor) }
         if model.busy { model.stop() }
     }

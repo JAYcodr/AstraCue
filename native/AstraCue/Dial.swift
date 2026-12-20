@@ -171,3 +171,42 @@ struct DialNumeral: View {
             .animation(Dial.settle, value: value)
     }
 }
+
+import AVFoundation
+
+@MainActor func feedback(_ pattern: NSHapticFeedbackManager.FeedbackPattern = .alignment) {
+    NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
+}
+
+@MainActor final class Sonar {
+    static let shared = Sonar()
+    private var enabled = UserDefaults.standard.bool(forKey: "sonar")
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+    private init() {
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+    }
+    func toggle(_ on: Bool) {
+        enabled = on
+        if on { play([640]) } else { player.stop(); engine.stop() }
+    }
+    func play(_ notes: [Double], duration: Double = 0.055) {
+        guard enabled else { return }
+        if !engine.isRunning {
+            do { try engine.start() } catch { return }
+        }
+        let n = Int(duration * 44100)
+        let count = AVAudioFrameCount(n * notes.count)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format,frameCapacity: count) else { return }
+        buffer.frameLength = count
+        for i in 0..<Int(count) {
+            let t = Double(i % n) / 44100
+            let envelope = min(1,t * 900) * exp(-6*t/duration)
+            buffer.floatChannelData![0][i] = Float(0.045 * envelope * sin(2 * .pi * notes[i/n] * t))
+        }
+        player.scheduleBuffer(buffer, at:nil, options:.interrupts)
+        if !player.isPlaying { player.play() }
+    }
+}

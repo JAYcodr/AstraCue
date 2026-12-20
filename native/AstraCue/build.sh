@@ -5,6 +5,26 @@ src=native/AstraCue
 bank=${1:-"$PWD/data"}
 app=${2:-"$PWD/AstraCue.app"}
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+swift=(xcrun swiftc -swift-version 6 -module-cache-path "$tmp/modules" -target arm64-apple-macos14.0)
+if [[ ${1:-} == --swift-only || ${1:-} == --with-helper ]]; then
+    app=${2:-"$PWD/AstraCue.app"}
+    mac="$app/Contents/MacOS"
+    for file in "$mac/astra-check" "$app/Contents/Resources/bank"/{unified_bank.json,shared_detector.bin}; do
+        [[ -s "$file" ]] || { echo "Missing $file" >&2; exit 1; }
+    done
+    [[ -x "$mac/astra-check" ]] || exit 1
+    "${swift[@]}" -O "$src"/{Dial,DotScorer,Views,Model,Orbit,RiskNotch,HoverHelp,main}.swift -o "$tmp/AstraCue"
+    if [[ ${1:-} == --with-helper ]]; then
+        go build -trimpath -ldflags="-s -w" -o "$tmp/astra-check" ./cmd/astra-check
+        codesign --force --sign - "$tmp/astra-check"
+        install -m 755 "$tmp/astra-check" "$mac/astra-check"
+    fi
+    install -m 755 "$tmp/AstraCue" "$mac/AstraCue"
+    codesign --force --sign - "$app"
+    codesign --verify --deep --strict "$app"
+    exit 0
+fi
 mac="$app/Contents/MacOS"
 res="$app/Contents/Resources"
 mkdir -p "$mac" "$res/bank" "$tmp/AstraCue.iconset"
@@ -23,11 +43,10 @@ install -m 644 "$go_license" "$res/Go-LICENSE"
 for lib in match gjson pretty; do
  install -m 644 "$(go list -f '{{.Dir}}' github.com/tidwall/$lib)/LICENSE" "$res/$lib-LICENSE"
 done
-swift=(xcrun swiftc -swift-version 6 -module-cache-path "$tmp/modules" -target arm64-apple-macos14.0)
 "${swift[@]}" -parse-as-library "$src/tests/Icon.swift" -o "$tmp/icon"
 "$tmp/icon" "$tmp/AstraCue.iconset"
 iconutil --convert icns "$tmp/AstraCue.iconset" --output "$res/AstraCue.icns"
-"${swift[@]}" -O "$src"/{Dial,DotScorer,Views,Model,main}.swift -o "$mac/AstraCue"
+"${swift[@]}" -O "$src"/{Dial,DotScorer,Views,Model,Orbit,RiskNotch,HoverHelp,main}.swift -o "$mac/AstraCue"
 codesign --force --sign - "$mac/astra-check"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
