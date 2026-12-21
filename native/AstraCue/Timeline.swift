@@ -1,0 +1,261 @@
+import Foundation
+import SQLite3
+import SwiftUI
+
+struct Observation: Codable, Identifiable {
+    var id = UUID()
+    let target: String
+    let source: String
+    let date: Date
+    let event: Event
+    let bank: String?
+
+    var title: String {
+        switch event.kind {
+        case "match": return "匹配"
+        case "mismatch": return "不匹配"
+        default: return explanation(event.reason)
+        }
+    }
+}
+
+struct Episode {
+    let start: Date
+    var end: Date?
+
+    // An inconclusive request neither starts nor closes an incident.
+    static func latest(_ newestFirst: [Observation]) -> Episode? {
+        var result: Episode?
+        for row in newestFirst.reversed() {
+            if row.event.kind == "mismatch", result == nil || result?.end != nil {
+                result = Episode(start: row.date)
+            } else if row.event.kind == "match", result?.end == nil {
+                result?.end = row.date
+            }
+        }
+        return result
+    }
+}
+
+final class TimelineStore {
+    enum Failure: Error { case database }
+    private let db: OpaquePointer
+
+    static func localPath() throws -> String {
+        let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true).appendingPathComponent("AstraCue")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        return directory.appendingPathComponent("Timeline.sqlite").path
+    }
+
+    init(path: String) throws {
+        var handle: OpaquePointer?
+        guard sqlite3_open(path, &handle) == SQLITE_OK, let handle else {
+            sqlite3_close(handle)
+            throw Failure.database
+        }
+        db = handle
+        sqlite3_busy_timeout(db, 500)
+        try execute("""
+            CREATE TABLE IF NOT EXISTS checks(account TEXT NOT NULL, stamp REAL NOT NULL, payload BLOB NOT NULL);
+            CREATE INDEX IF NOT EXISTS by_account ON checks(account, stamp DESC);
+            CREATE TABLE IF NOT EXISTS imports(name TEXT PRIMARY KEY);
+            """)
+    }
+    deinit { sqlite3_close(db) }
+
+    private func execute(_ sql: String) throws {
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw Failure.database }
+    }
+
+    func migrate(_ items: [(String, Observation)]) throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try execute("INSERT OR IGNORE INTO imports VALUES ('defaults')")
+            if sqlite3_changes(db) == 1 {
+                for (account, item) in items { try append(item, for: account) }
+            }
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    private func statement<T>(_ sql: String, account: String, body: (OpaquePointer) throws -> T) throws -> T {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw Failure.database }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_bind_text(stmt, 1, account, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK
+        else { throw Failure.database }
+        return try body(stmt)
+    }
+
+    func append(_ item: Observation, for account: String) throws {
+        let data = try JSONEncoder().encode(item)
+        try statement("INSERT INTO checks VALUES (?, ?, ?)", account: account) { stmt in
+            try data.withUnsafeBytes { bytes in
+                guard sqlite3_bind_double(stmt, 2, item.date.timeIntervalSince1970) == SQLITE_OK,
+                      sqlite3_bind_blob(stmt, 3, bytes.baseAddress, Int32(bytes.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
+                      sqlite3_step(stmt) == SQLITE_DONE else { throw Failure.database }
+            }
+        }
+    }
+
+    func rows(for account: String) throws -> [Observation] {
+        try statement("SELECT payload FROM checks WHERE account=? ORDER BY stamp DESC, rowid DESC", account: account) { stmt in
+            var rows = [Observation]()
+            let decoder = JSONDecoder()
+            while true {
+                switch sqlite3_step(stmt) {
+                case SQLITE_DONE: return rows
+                case SQLITE_ROW:
+                    guard let bytes = sqlite3_column_blob(stmt, 0) else { throw Failure.database }
+                    let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 0)))
+                    rows.append(try decoder.decode(Observation.self, from: data))
+                default: throw Failure.database
+                }
+            }
+        }
+    }
+}
+
+struct AccountTimelineView: View {
+    @EnvironmentObject var m: Model
+    @State private var query = ""
+    @State private var rows = [Observation]()
+    @State private var target = ""
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Button {
+                    if m.timelineAccount != nil { m.timelineAccount = nil }
+                    else { m.timelineOpen = false }
+                } label: {
+                    Image(systemName: "chevron.left").frame(width: 30, height: 30)
+                        .background(Dial.raised, in: Circle())
+                }.help("返回")
+                Text("时间线").font(.headline)
+                Spacer()
+                Button("返回检测") { m.timelineOpen = false }.foregroundStyle(Dial.orange)
+            }
+            if let warning = m.storageWarning { Text(warning).foregroundStyle(.yellow) }
+            if let account = m.accounts.first(where: { $0.id == m.timelineAccount }) {
+                detail(account).id(account.id)
+            } else {
+                directory
+            }
+        }
+        .buttonStyle(.plain).padding(16).frame(maxHeight: .infinity, alignment: .top)
+        .onAppear { reload(reset: true) }
+        .onChange(of: m.timelineAccount) { reload(reset: true) }
+        .onChange(of: m.timelineRevision) { reload(reset: false) }
+    }
+
+    private func reload(reset: Bool) {
+        guard let id = m.timelineAccount else { rows = []; return }
+        rows = m.observations(id)
+        if reset || target.isEmpty {
+            let supported = m.accounts.first { $0.id == id }?.models ?? []
+            target = rows.contains { $0.target == m.target } ? m.target : rows.first?.target ?? supported.first ?? ""
+        }
+    }
+
+    private func star(_ a: Account) -> some View {
+        Button { m.favorite(a.id) } label: {
+            Image(systemName: m.favorites.contains(a.id) ? "star.fill" : "star")
+                .foregroundStyle(Dial.orange).frame(width: 28, height: 32)
+        }.help(m.favorites.contains(a.id) ? "取消收藏" : "收藏置顶")
+    }
+
+    private var directory: some View {
+        let matches = m.search(query)
+        return VStack {
+            TextField(m.masked ? "搜索代号" : "搜索账号、代号或备注", text: $query)
+                .textFieldStyle(.roundedBorder)
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    if matches.isEmpty { Text("没有找到账号").padding() }
+                    ForEach(matches) { a in
+                        HStack {
+                            star(a)
+                            Button { m.timelineAccount = a.id } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(verbatim: m.displayName(for: a)).truncationMode(.middle)
+                                        if !m.masked {
+                                            Text([m.alias(a.id), m.notes[a.id] ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }.lineLimit(1)
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }.contentShape(Rectangle())
+                            }
+                        }.padding(9).background(Dial.raised, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                }
+            }
+        }
+    }
+
+    private func detail(_ a: Account) -> some View {
+        let entries = rows.filter { $0.target == target }
+        let models = Set(rows.map(\.target) + a.models).sorted()
+        let valid = entries.filter { ["match","mismatch"].contains($0.event.kind) }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                star(a)
+                Text(verbatim: m.displayName(for: a)).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if !m.masked { Text(m.alias(a.id)).font(.caption).foregroundStyle(.secondary) }
+            }
+            if !m.masked {
+                TextField("本机备注", text: Binding(get: { m.notes[a.id] ?? "" },
+                    set: { m.notes[a.id] = String($0.prefix(100)) })).textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                Text("模型").foregroundStyle(.secondary)
+                MenuFace(title: models.isEmpty ? "暂无模型" : target)
+                    .overlay {
+                        CuePopup(titles: models, selected: models.firstIndex(of: target)) { target = models[$0] }
+                    }.disabled(models.isEmpty)
+                    .hoverHelp("时间线模型", "仅切换历史记录，不改变主面板的检测目标。")
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                Text("匹配 \(valid.filter { $0.event.kind == "match" }.count) / \(valid.count) 次有效检测 · 待确认 \(entries.count - valid.count)")
+                if let episode = Episode.latest(entries) {
+                    Text("最近异常  " + episode.start.formatted())
+                    Text(episode.end.map { "重新匹配  " + $0.formatted() } ?? "尚未观察到重新匹配")
+                        .foregroundStyle(episode.end == nil ? Dial.orange : Color.green)
+                }
+            }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12).background(Dial.raised, in: RoundedRectangle(cornerRadius: 14))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if entries.isEmpty { Text("该模型暂无检测记录").foregroundStyle(.secondary) }
+                    ForEach(entries) { row in
+                        HStack(alignment: .top, spacing: 10) {
+                            Circle().fill(row.event.kind == "match" ? Color.green : row.event.kind == "mismatch" ? Dial.orange : Color.yellow)
+                                .frame(width: 8, height: 8).padding(.top, 5)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(row.title).fontWeight(.medium)
+                                    Spacer()
+                                    Text(row.source).font(.caption).foregroundStyle(.secondary)
+                                }
+                                if let candidate = row.event.prediction { Text(candidate).font(.caption) }
+                                if row.event.confidence != nil { Text(row.event.scoreText).font(.caption) }
+                                Text(row.date.formatted(date: .numeric, time: .standard) + " · 库 " + (row.bank ?? "未知"))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        Divider()
+                    }
+                }
+            }.id(target)
+        }
+    }
+}

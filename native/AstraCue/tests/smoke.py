@@ -68,5 +68,6 @@ with tempfile.TemporaryDirectory() as home, HTTPServer(('127.0.0.1',0),Handler) 
     print(len(calls),'pinned requests including three Luna 6 warm-up prompts OK')
     del calls[-3:]
     assert calls[:3]==['spare']*3 and calls[-3:]==['luna']*3, calls
-    assert sorted(calls[3:-3]) == sorted(k for k in ids for _ in range(2 if k=='north' else 3)), calls
+    assert calls[-6:-3] == ["studio"]*3, calls
+    assert sorted(calls[3:-6]) == sorted(k for k in ids for _ in range(2 if k=='north' else 3)), calls
     print(len(calls), 'pinned requests OK')

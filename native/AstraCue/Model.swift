@@ -51,6 +51,7 @@ func explanation(_ reason: String?) -> String {
     switch reason {
     case "address": return "无法读取 magpie 的本机地址"
     case "connection": return "连接失败，请先打开 magpie"
+    case "quota": return "额度信息不可用"
     case "inventory": return "账号清单异常，请刷新"
     case "overloaded": return "上游过载"
     case "HTTP 503": return "上游暂不可用 · HTTP 503"
@@ -141,7 +142,75 @@ final class Model: ObservableObject {
         set { histories[target] = newValue }
     }
 
-    init(defaults: UserDefaults = .standard) {
+    @Published var timelineOpen = false
+    @Published var timelineAccount: String?
+    @Published var timelineRevision = 0
+    @Published var storageWarning: String?
+    @Published var smart = false
+    @Published var notes: [String:String] {
+        didSet { defaults.set(notes, forKey: "notes") }
+    }
+    @Published var favorites: Set<String> {
+        didSet { defaults.set(Array(favorites), forKey: "favorites") }
+    }
+    private var aliases: [String:Int]
+    private var store: TimelineStore?
+    private let bankVersion = Bundle.main.object(forInfoDictionaryKey: "AstraCueBank") as? String
+
+    func alias(_ id: String) -> String {
+        if aliases[id] == nil {
+            aliases[id] = (aliases.values.max() ?? 0) + 1
+            defaults.set(aliases, forKey: "aliases")
+        }
+        return String(format: "Account %02d", aliases[id]!)
+    }
+
+    func favorite(_ id: String) {
+        if !favorites.insert(id).inserted { favorites.remove(id) }
+    }
+
+    var ordered: [Account] {
+        accounts.filter { favorites.contains($0.id) } + accounts.filter { !favorites.contains($0.id) }
+    }
+
+    func search(_ query: String) -> [Account] {
+        ordered.filter {
+            query.isEmpty || alias($0.id).localizedCaseInsensitiveContains(query) ||
+            (!masked && ($0.label.localizedCaseInsensitiveContains(query) ||
+                notes[$0.id, default: ""].localizedCaseInsensitiveContains(query)))
+        }
+    }
+
+    func logCheck(_ event: Event, id: String, target: String, date: Date, source: String) {
+        guard let store else { return }
+        let row = Observation(target: target, source: source, date: date, event: event, bank: bankVersion)
+        do {
+            try store.append(row, for: id)
+            timelineRevision += 1
+        } catch { storageWarning = "时间线写入失败，本次记录未保存" }
+    }
+
+    func observations(_ id: String) -> [Observation] {
+        do { return try store?.rows(for: id) ?? [] }
+        catch { storageWarning = "无法读取时间线"; return [] }
+    }
+
+    func plan(at now: Date) -> [Account] {
+        guard smart else { return picked }
+        return picked.filter { account in
+            guard !account.off, let record = history[account.id] else { return !account.off }
+            let age = now.timeIntervalSince(record.date)
+            if age < 0 { return true }
+            if record.event.kind == "match" { return age >= 6 * 3600 }
+            if ["HTTP 529", "overloaded"].contains(record.event.reason) { return age >= 300 }
+            return true
+        }
+    }
+
+    init(defaults: UserDefaults = .standard, timelinePath: String? = nil) {
+        notes = defaults.dictionary(forKey: "notes") as? [String:String] ?? [:]
+        aliases = defaults.dictionary(forKey: "aliases") as? [String:Int] ?? [:]
+        favorites = Set(defaults.stringArray(forKey: "favorites") ?? [])
         self.defaults = defaults
         target = defaults.string(forKey: "selectedModel") ?? Self.initialModel
         let decoder = JSONDecoder()
@@ -150,6 +219,15 @@ final class Model: ObservableObject {
         if histories.isEmpty, let old = defaults.data(forKey: "astraHistory") {
             histories[Self.initialModel] = try? decoder.decode([String: Record].self, from: old)
         }
+        do {
+            let db = try TimelineStore(path: timelinePath ?? TimelineStore.localPath())
+            try db.migrate(histories.flatMap { target, entries in
+                entries.map { id, record in
+                    (id, Observation(target: target, source: "旧版", date: record.date, event: record.event, bank: nil))
+                }
+            })
+            store = db
+        } catch { storageWarning = "时间线不可用，仍保留最近检测结果" }
     }
 
     private func saveHistory() {
@@ -224,7 +302,7 @@ final class Model: ObservableObject {
         accounts.first { batch.contains($0.id) && results[$0.id]?.kind == "progress" }
     }
     func displayName(for a: Account) -> String {
-        masked ? "Codex · " + String(a.id.suffix(5)) : a.label
+        masked ? alias(a.id) : a.label
     }
     func count(_ state: String) -> Int { batch.filter { results[$0]?.kind == state }.count }
 
@@ -361,6 +439,7 @@ final class Model: ObservableObject {
 
     func update(_ rows: [Account]) {
         let previous = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
+        for row in rows { _ = alias(row.id) }
         accounts = rows
         models = Set(rows.flatMap(\.models)).sorted()
         let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.models) })
@@ -393,7 +472,10 @@ final class Model: ObservableObject {
     }
 
     func refresh() { launch([]) }
-    func start() { if !picked.isEmpty { launch(picked) } }
+    func start(at date: Date = Date()) {
+        let targets = plan(at: date)
+        if !targets.isEmpty { launch(targets) }
+    }
     func testOnly(_ account: Account) {
         guard supports(account), accounts.contains(account) else { return }
         launch([account])
@@ -469,6 +551,7 @@ final class Model: ObservableObject {
                                     let now = Date()
                                     checkedAt[id] = now
                                     history[id] = Record(event: event, date: now)
+                                    logCheck(event, id: id, target: target, date: now, source: "手动")
                                     saveHistory()
                                     finishedCheck?(event)
                                     statusChanged?()
@@ -506,6 +589,7 @@ final class Model: ObservableObject {
                     results[id] = event
                     checkedAt[id] = now
                     history[id] = Record(event: event, date: now)
+                    logCheck(event, id: id, target: target, date: now, source: "手动")
                 }
             }
         }

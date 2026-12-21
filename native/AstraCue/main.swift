@@ -4,6 +4,27 @@ import AppKit
 @MainActor
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let model = Model()
+    let updates = AppUpdate(.standard)
+
+    @objc func checkUpdates() { updates.select() }
+    @objc func toggleChecks() { updates.toggleCheck() }
+    @objc func toggleDownloads() { updates.toggleDownload() }
+
+    func addUpdates(_ menu: NSMenu) {
+        menu.addItem(withTitle: updates.title, action: #selector(checkUpdates), keyEquivalent: "").target = self
+        let settings = menu.addItem(withTitle: "更新设置", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        settings.submenu = sub
+        sub.addItem(withTitle: updates.installedVersion, action: nil, keyEquivalent: "")
+        let check = sub.addItem(withTitle: "每天自动检查更新", action: #selector(toggleChecks), keyEquivalent: "")
+        check.target = self
+        check.state = updates.automatic ? .on : .off
+        if updates.automatic {
+            let download = sub.addItem(withTitle: "后台下载更新", action: #selector(toggleDownloads), keyEquivalent: "")
+            download.target = self
+            download.state = updates.autoDownload ? .on : .off
+        }
+    }
     lazy var orbit = Orbit(model)
     lazy var notch = RiskNotch(orbit)
 
@@ -65,6 +86,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        updates.busy = { [weak self] in
+            guard let self else { return true }
+            return self.model.busy || self.orbit.working
+        }
+        updates.start()
         Dial.registerFonts()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
@@ -128,6 +154,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             menu.addItem(.separator())
             addOrbit(menu)
+            menu.addItem(.separator())
+            addUpdates(menu)
             menu.addItem(.separator())
             menu.addItem(withTitle: "退出 AstraCue", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             item.menu = menu
@@ -212,6 +240,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         orbit.stop()
         if let monitor { NSEvent.removeMonitor(monitor) }
         if model.busy { model.stop() }
+        updates.finish()
+    }
+}
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--after-update",
+   let old = Int32(CommandLine.arguments[2]), old > 1 {
+    for _ in 0..<300 {
+        if kill(old, 0) != 0 { break }
+        usleep(50000)
     }
 }
 let application = NSApplication.shared

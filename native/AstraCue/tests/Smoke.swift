@@ -10,7 +10,8 @@ import AppKit
         let suite = "AstraCueSmoke-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        let m = Model(defaults: defaults)
+        let path = CommandLine.arguments[1] + "/" + suite + ".sqlite"
+        let m = Model(defaults: defaults, timelinePath: path)
         precondition(!m.dotLoading)
         let panel = CuePanel(contentRect: .zero, styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
         panel.becomesKeyOnlyIfNeeded = true
@@ -51,15 +52,43 @@ import AppKit
         m.refresh()
         try await waitForJob()
         precondition(m.accounts.count == 5 && m.picked.count == 2 && m.pickedOff == 0)
+        m.masked = true
+        try await snapshot("masked")
+        m.masked = false
         try await snapshot("imported")
         func anchors(_ view: NSView) -> [HelpAnchor] {
             if let anchor = view as? HelpAnchor { return [anchor] }
             return view.subviews.flatMap { anchors($0) }
         }
-        let tips = anchors(panel.contentView!)
-        let pin = tips.first { $0.title == "固定面板" }!
+
+        func popup(_ title: String) -> NSPopUpButton {
+            let region = anchors(panel.contentView!).first { $0.title == title }!
+            let rect = region.convert(region.bounds, to: nil)
+            let button = panel.contentView!.hitTest(NSPoint(x: rect.maxX - 12, y: rect.midY)) as! NSPopUpButton
+            precondition(button.isEnabled && button.menu != nil)
+            precondition(panel.contentView!.hitTest(NSPoint(x: rect.minX + 5, y: rect.midY)) === button)
+            return button
+        }
+        let target = popup("选择检测模型")
+        let parallel = popup("账号并发数")
+        precondition(target.numberOfItems == 2 && parallel.numberOfItems == 8)
+        func select(_ button: NSPopUpButton, _ index: Int) {
+            button.selectItem(at: index)
+            precondition(button.sendAction(button.action, to: button.target))
+        }
+        select(target, 0)
+        precondition(m.target == "gpt-5.6-luna")
+        select(target, 1)
+        precondition(m.target == "gpt-6.3-astra")
+        select(parallel, 7)
+        precondition(m.concurrency == 8)
+        select(parallel, 2)
+        precondition(m.concurrency == 3)
+        print("Model and concurrency popup hit areas and actions OK")
+        let pin = anchors(panel.contentView!).first { $0.title == "固定面板" }!
         // The fixture window is off-screen, so force AppKit's deferred tracking update.
         pin.updateTrackingAreas()
+        let tips = anchors(panel.contentView!)
         precondition(tips.count >= 10, "missing help regions \(tips.map(\.title))")
         precondition(pin.bounds.width >= 25 && !pin.trackingAreas.isEmpty, "pin bounds \(pin.bounds) areas \(pin.trackingAreas.count)")
         precondition(pin.hitTest(.zero) == nil && pin.detail.contains("其他应用"))
@@ -135,10 +164,29 @@ import AppKit
         m.stop()
         precondition(!m.busy && m.count("cancelled") == 5 && m.count("unknown") == 0)
         precondition(m.hasResults && m.finished.count == 5)
-        let restored = Model(defaults: defaults)
+        let restored = Model(defaults: defaults, timelinePath: path)
         restored.update(m.accounts)
         precondition(restored.checkedAt.count == 5 && restored.anomalies == ["studio","north","extra"])
         precondition(restored.batch.isEmpty && restored.hasResults && restored.finished.count == 5)
+        precondition(restored.observations("spare").count == 2)
+        let legacyPath = path + ".migration"
+        for _ in 0..<2 {
+            let migrated = Model(defaults: defaults, timelinePath: legacyPath)
+            let old = migrated.observations("spare")
+            precondition(old.count == 1 && old.first?.source == "旧版")
+        }
+        restored.notes["studio"] = "开发"
+        restored.favorite("studio")
+        let profile = Model(defaults: defaults, timelinePath: path)
+        profile.update(Array(m.accounts.reversed()))
+        precondition(profile.ordered.first?.id == "studio" && profile.search("开发").count == 1)
+        profile.masked = true
+        precondition(profile.search("开发").isEmpty && profile.alias("studio") == m.alias("studio"))
+        precondition(profile.search("example.com").isEmpty)
+        restored.smart = true
+        restored.select()
+        precondition(restored.plan(at: Date()).map(\.id) == ["studio"])
+        precondition(restored.plan(at: Date().addingTimeInterval(21601)).map(\.id) == ["work01","studio"])
         let dates = restored.checkedAt
         var rows = m.accounts
         rows[0] = Account(id: "work01", label: "new", plan: "pro", off: true, models: [m.target])
@@ -147,6 +195,24 @@ import AppKit
         rows[1] = Account(id: "spare", label: "", plan: "", off: false, models: [])
         restored.update(rows)
         precondition(restored.results["spare"] == nil && restored.available.count == 4)
+        m.smart = true
+        m.start()
+        precondition(m.batch == ["studio"])
+        try await waitForJob()
+        m.smart = false
+        let t = Date()
+        for (index, kind) in ["mismatch","unknown","match"].enumerated() {
+            m.logCheck(Event(kind: kind, reason: kind == "unknown" ? "HTTP 529" : nil),
+                       id: "work01", target: m.target, date: t.addingTimeInterval(Double(index)), source: "手动")
+            let episode = Episode.latest(m.observations("work01"))
+            precondition(episode != nil && (episode?.end != nil) == (index == 2))
+        }
+        m.timelineOpen = true
+        try await snapshot("directory")
+        m.timelineAccount = "work01"
+        try await snapshot("timeline")
+        m.timelineOpen = false
+        print("Timeline migration, aliases, search, smart selection and recovery OK")
         m.choose("gpt-5.6-luna")
         precondition(m.picked.map(\.id) == ["studio"] && m.results.isEmpty)
         m.concurrency = 1
@@ -157,6 +223,15 @@ import AppKit
         precondition(m.results["studio"]?.kind == "mismatch")
         m.choose("gpt-5.6-luna")
         precondition(m.results["studio"]?.kind == "match")
+        m.timelineOpen = true
+        m.timelineAccount = "studio"
+        try await snapshot("models")
+        let historyPicker = popup("时间线模型")
+        precondition(historyPicker.numberOfItems == 2)
+        select(historyPicker, 1)
+        try await Task.sleep(for: .milliseconds(80))
+        precondition(historyPicker.indexOfSelectedItem == 1 && m.target == "gpt-5.6-luna")
+        m.timelineOpen = false
         print("Target selection, isolated history, clickable details and top 3 OK")
         m.showDot = true
         try await snapshot("dot")
@@ -224,6 +299,7 @@ import AppKit
         orbit.toggle()
         for _ in 0..<200 where orbit.lastEvent.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
         precondition(orbit.pending == ["work01"], orbit.status + orbit.lastEvent)
+        precondition(m.observations("work01").contains { $0.source == "Orbit" && $0.target == "gpt-6-luna" })
         orbit.toggle()
         orbit.flag("studio", "Astra 指纹异常 · gpt-5.6-luna")
         let restoredOrbit = Orbit(m, defaults: defaults)

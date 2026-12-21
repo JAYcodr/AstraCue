@@ -108,7 +108,7 @@ struct Controls: View {
                 }
             }
             if !compact && !m.showDot {
-                circle(m.masked ? "eye.slash" : "eye", m.masked ? "显示账号" : "隐藏账号", m.masked ? "恢复显示账号名称，请留意屏幕共享和截图。" : "用账号 ID 末五位代替名称，方便截图或共享屏幕。", lit: m.masked) { m.masked.toggle() }
+                circle(m.masked ? "eye.slash" : "eye", m.masked ? "显示账号" : "隐藏账号", m.masked ? "恢复显示账号名称，请留意屏幕共享和截图。" : "显示固定代号，隐藏账号名、ID 尾号和备注。", lit: m.masked) { m.masked.toggle() }
             }
             circle(compact ? "rectangle.expand.vertical" : "rectangle.compress.vertical", compact ? "展开账号面板" : "贴顶快览", compact ? "回到完整面板，查看账号列表和检测详情。" : "切换到窄条小窗，保留检测进度和结果。悬停小窗可显示常用操作。", switchMode)
             circle(m.pinned ? "pin.fill" : "pin", m.pinned ? "取消固定" : "固定面板", m.pinned ? "取消后，点击其他应用会自动收起面板。" : "固定后，点击其他应用也会保留这个小窗。", lit: m.pinned) { m.pinned.toggle() }
@@ -117,28 +117,58 @@ struct Controls: View {
     }
 }
 
+// MenuFace supplies the artwork. AppKit owns the entire click area, including the arrow.
+struct CuePopup: NSViewRepresentable {
+    let titles: [String]
+    let selected: Int?
+    let choose: (Int) -> Void
+
+    final class Popup: NSPopUpButton {
+        var choose: ((Int) -> Void)?
+        override func draw(_ dirtyRect: NSRect) {}
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+        @objc func changed() {
+            if indexOfSelectedItem >= 0 { choose?(indexOfSelectedItem) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Popup {
+        let popup = Popup(frame: .zero, pullsDown: false)
+        popup.isBordered = false
+        popup.target = popup
+        popup.action = #selector(Popup.changed)
+        return popup
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Popup, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func updateNSView(_ popup: Popup, context: Context) {
+        if popup.itemTitles != titles {
+            popup.removeAllItems()
+            popup.addItems(withTitles: titles)
+        }
+        popup.selectItem(at: selected ?? -1)
+        popup.isEnabled = context.environment.isEnabled && !titles.isEmpty
+        popup.choose = choose
+    }
+}
+
 private struct TargetMenu: View {
     @EnvironmentObject var m: Model
     var body: some View {
-        MenuFace(title: m.models.isEmpty && m.imported ? "无可用模型" : m.target).overlay {
-        Menu {
-            ForEach(m.models, id: \.self) { model in
-                Button {
-                    m.choose(model)
-                } label: {
-                    let total = m.accounts.filter { $0.models.contains(model) }.count
-                    if model == m.target {
-                        Label("\(model) · \(total)", systemImage: "checkmark")
-                    } else {
-                        Text("\(model) · \(total)")
-                    }
-                }
-            }
-        } label: {
-            Text(m.target)
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).opacity(0.02)
+        let models = m.models
+        let titles = models.map { model in
+            "\(model) · \(m.accounts.filter { $0.models.contains(model) }.count)"
         }
-            .disabled(m.busy || m.models.isEmpty).hoverHelp("选择检测模型", "切换手动测试的目标模型和对应的历史结果。自动预热仍使用 Luna 6。")
+        MenuFace(title: models.isEmpty ? (m.imported ? "无可用模型" : "请先导入账号") : m.target)
+            .overlay {
+                CuePopup(titles: titles, selected: models.firstIndex(of: m.target)) { m.choose(models[$0]) }
+            }
+            .disabled(m.busy || models.isEmpty)
+            .hoverHelp("选择检测模型", "切换手动测试的目标模型和对应的历史结果。自动预热仍使用 Luna 6。")
     }
 }
 
@@ -159,13 +189,9 @@ private struct Summary: View {
                 TargetMenu()
                 Spacer(minLength: 0)
                 MenuFace(title: "并发 \(m.concurrency)").overlay {
-                Menu {
-                    ForEach(1...8, id: \.self) { n in
-                        Button("\(n) 个账号并发") { m.concurrency = n }
+                    CuePopup(titles: (1...8).map { "\($0) 个账号并发" }, selected: m.concurrency - 1) {
+                        m.concurrency = $0 + 1
                     }
-                } label: {
-                    Text("并发")
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).opacity(0.02)
                 }.disabled(m.busy).hoverHelp("账号并发数", "最多同时检测 \(m.concurrency) 个账号。每个账号仍依次完成三道题。")
             }.font(.system(size: 12))
             HStack(spacing: 8) {
@@ -245,6 +271,7 @@ private struct AccountRow: View {
     var subtitle: String {
         if let reason = result?.reason { return (result?.retried == true ? "重试后 · " : "") + explanation(reason) }
         if let prediction = result?.prediction { return prediction }
+        if m.masked { return account.plan.capitalized }
         return (account.plan.isEmpty ? "Codex" : account.plan.capitalized) + "  ·  " + account.id.suffix(5)
     }
     var rowTint: Color {
@@ -312,6 +339,7 @@ private struct AccountRow: View {
                 HStack(spacing: 5) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
+                            if m.favorites.contains(account.id) { Image(systemName: "star.fill").foregroundStyle(orange) }
                             if account.off {
                                 Image(systemName: "pause.circle.fill")
                                     .font(.system(size: 11))
@@ -374,6 +402,8 @@ private struct AccountRow: View {
             .contentShape(Rectangle())
             .onHover { over = $0 }
             .contextMenu {
+                Button("时间线与备注") { m.timelineAccount = account.id; m.timelineOpen = true }
+                Button(m.favorites.contains(account.id) ? "取消收藏" : "收藏置顶") { m.favorite(account.id) }
                 Button("单独测试") { m.testOnly(account) }.disabled(m.busy || !m.supports(account))
                 Divider()
                 Button("复制账号名") { m.copy(account.label) }
@@ -424,9 +454,10 @@ private struct Accounts: View {
             ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 1) {
-                    ForEach(m.accounts) { a in
+                    let ordered = m.ordered
+                    ForEach(ordered) { a in
                         AccountRow(account: a).id(a.id)
-                        if a.id != m.accounts.last?.id { Divider().padding(.leading, 38).opacity(0.38) }
+                        if a.id != ordered.last?.id { Divider().padding(.leading, 38).opacity(0.38) }
                     }
                 }
             }.onChange(of: m.locate) { _, id in
@@ -455,29 +486,40 @@ private struct ActionBar: View {
                     .background(Dial.raised, in: Circle())
                     .overlay(Circle().strokeBorder(.white.opacity(0.08), lineWidth: 0.75))
                 }.hoverHelp("刷新账号", "重新读取 Magpie 的账号、开关和模型列表，不发送检测题。").disabled(m.busy)
-                Button { if m.testing { m.stop() } else { m.start() } } label: {
-                    ZStack(alignment: .leading) {
-                        if m.testing {
-                            GeometryReader { geo in
-                                Capsule().fill(orange.opacity(0.28))
-                                    .frame(width: max(12, geo.size.width * CGFloat(m.progressFraction)))
-                                    .animation(Dial.settle, value: m.progressFraction)
+                if !compact && !m.testing {
+                    Button { m.smart.toggle() } label: {
+                        Text(m.smart ? "智能" : "已选").font(.callout.bold())
+                            .foregroundStyle(m.smart ? orange : muted).frame(width: 44, height: 44)
+                            .background(Dial.raised, in: Circle())
+                    }.disabled(m.busy).hoverHelp("切换检测范围", "已选模式按勾选发送。智能跳过停用、6 小时内手动匹配和 5 分钟内过载的账号。预计次数不含重试。")
+                }
+                SwiftUI.TimelineView(.periodic(from: .now, by: 10)) { tick in
+                    let count = m.plan(at: tick.date).count
+                    Button { if m.testing { m.stop() } else { m.start(at: tick.date) } } label: {
+                        ZStack(alignment: .leading) {
+                            if m.testing {
+                                GeometryReader { geo in
+                                    Capsule().fill(orange.opacity(0.28))
+                                        .frame(width: max(12, geo.size.width * CGFloat(m.progressFraction)))
+                                        .animation(Dial.settle, value: m.progressFraction)
+                                }
                             }
+                            HStack(spacing: 7) {
+                                Image(systemName: m.testing ? "stop.fill" : "play.fill").font(.system(size: 11.5))
+                                Text(m.testing ? "停止测试  ·  \(m.completed)/\(m.batch.count)" :
+                                     m.busy ? "正在刷新…" :
+                                     compact ? (m.smart ? "智能 " : "测试 ") + String(count) :
+                                     "测试 \(count) 个 · 预计 \(count * 3) 次请求")
+                                    .font(.system(size: compact ? 13 : 14, weight: .bold))
+                            }.frame(maxWidth: .infinity)
                         }
-                        HStack(spacing: 7) {
-                            Image(systemName: m.testing ? "stop.fill" : "play.fill").font(.system(size: 11.5))
-                            Text(m.testing ? "停止测试  ·  \(m.completed)/\(m.batch.count)" :
-                                 m.busy ? "正在刷新…" :
-                                 compact ? "测试 \(m.picked.count) 个" : "开始测试  ·  \(m.picked.count) 个账号")
-                                .font(.system(size: compact ? 13 : 14, weight: .bold))
-                        }.frame(maxWidth: .infinity)
-                    }
-                    .frame(height: compact ? 38 : 44)
-                    .background(m.testing ? Dial.raised : orange, in: Capsule())
-                    .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(m.testing ? orange.opacity(0.32) : .white.opacity(0.14), lineWidth: 0.75))
-                }.disabled(!m.testing && (m.busy || m.picked.isEmpty))
-                    .opacity(!m.testing && (m.busy || m.picked.isEmpty) ? 0.45 : 1)
+                        .frame(height: compact ? 38 : 44)
+                        .background(m.testing ? Dial.raised : orange, in: Capsule())
+                        .clipShape(Capsule())
+                        .overlay(Capsule().strokeBorder(m.testing ? orange.opacity(0.32) : .white.opacity(0.14), lineWidth: 0.75))
+                    }.disabled(!m.testing && (m.busy || count == 0))
+                        .opacity(!m.testing && (m.busy || count == 0) ? 0.45 : 1)
+                }
             } else {
                 Image(systemName: "lock").font(.system(size: 11.5)).foregroundStyle(muted)
                 Text("本地评分  ·  不更改账号开关").foregroundStyle(muted).font(.system(size: 12))
@@ -726,6 +768,9 @@ struct PanelContent: View {
         Group {
             if compact {
                 Mini(open: switchMode,hide: hide)
+            } else if m.timelineOpen {
+                AccountTimelineView().padding(Dial.shellInset).background(DialShell())
+                    .clipShape(RoundedRectangle(cornerRadius: Dial.shellRadius))
             } else if m.lab != 0 {
                 Lab().padding(Dial.shellInset).background(DialShell()).clipShape(RoundedRectangle(cornerRadius: Dial.shellRadius))
             } else if m.showDot {
@@ -737,6 +782,13 @@ struct PanelContent: View {
                     Summary(controls: controls)
                     HStack(spacing: 6) {
                         statusBanner
+                        if m.imported {
+                            Button { m.timelineAccount = nil; m.timelineOpen = true } label: {
+                                Image(systemName: "clock.arrow.circlepath").font(.system(size: 17))
+                                    .foregroundStyle(m.storageWarning == nil ? muted : amber)
+                                    .frame(width: 40, height: 40).tile(1)
+                            }.buttonStyle(.plain).hoverHelp("账号时间线", m.storageWarning ?? "搜索账号，编辑备注和收藏，查看各模型的历史与恢复时间。")
+                        }
                         Button { m.orbitMenu?() } label: {
                             Image(systemName: "circle.hexagongrid.circle.fill")
                                 .font(.system(size: 21)).foregroundStyle(m.orbitOn ? orange : muted)
@@ -757,7 +809,7 @@ struct PanelContent: View {
     }
 }
 
-private struct MenuFace: View {
+struct MenuFace: View {
     let title: String
     var body: some View {
         HStack(spacing:6) {

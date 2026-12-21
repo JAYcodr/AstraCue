@@ -56,6 +56,9 @@ private struct OrbitReply: Decodable {
     let kind: String
     var pool: [OrbitSlot]?
     var reason, prediction: String?
+    var confidence: Double?
+    var validNumbers: Int?
+    var topCandidates: [Candidate]?
     var question: Int?
 }
 
@@ -63,6 +66,7 @@ private struct OrbitReply: Decodable {
     private let defaults: UserDefaults
     private let model: Model
     private var task: Task<Void,Never>?
+    var working: Bool { worker != nil }
     private var worker: Process?
     private var lastFresh = Date.distantPast
     private var generation = 0
@@ -81,7 +85,7 @@ private struct OrbitReply: Decodable {
         self.defaults = defaults
         records = (try? JSONDecoder().decode([String:OrbitRecord].self, from: defaults.data(forKey: "orbit.records") ?? Data())) ?? [:]
     }
-    func name(_ id: String) -> String { "Codex · " + String(id.suffix(5)) }
+    func name(_ id: String) -> String { model.alias(id) }
     private func save() {
         defaults.set(try? JSONEncoder().encode(records), forKey: "orbit.records")
         changed?()
@@ -109,6 +113,8 @@ private struct OrbitReply: Decodable {
     }
     func review(_ id: String, test: Bool) {
         model.showDot = false
+        model.timelineOpen = false
+        model.lab = 0
         showPanel?()
         guard !model.busy else { model.error = "请在当前任务完成后再复检"; return }
         guard let a = model.accounts.first(where: { $0.id == id }) else {
@@ -183,9 +189,11 @@ private struct OrbitReply: Decodable {
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         try writer.write(contentsOf: data)
         try writer.close()
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
         for try await line in output.fileHandleForReading.bytes.lines {
             try Task.checkCancellation()
-            let reply = try JSONDecoder().decode(OrbitReply.self, from: Data(line.utf8))
+            let reply = try decoder.decode(OrbitReply.self, from: Data(line.utf8))
             if reply.kind == "progress", let id, let n = reply.question {
                 status = name(id) + " · Luna 6 预热 · 第 \(n)/3 题"
                 continue
@@ -227,6 +235,10 @@ private struct OrbitReply: Decodable {
             status = "正在复核窗口 · " + name(id)
             let reply = try await send("warm", id:id)
             guard !Task.isCancelled else { return }
+            let event = Event(kind: reply.kind == "error" ? "unknown" : reply.kind,
+                              confidence: reply.confidence, topCandidates: reply.topCandidates, validNumbers: reply.validNumbers,
+                              reason: reply.reason, prediction: reply.prediction)
+            model.logCheck(event, id: id, target: "gpt-6-luna", date: Date(), source: "Orbit")
             if reply.kind == "error" || (reply.kind == "unknown" && reply.reason != "evidence" && reply.reason != "score") {
                 let reason = reply.reason ?? "未知错误"
                 if reason == "changed" || reason == "bank" || reason == "quota" || reason == "inventory" {
