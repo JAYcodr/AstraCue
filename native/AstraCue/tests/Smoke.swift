@@ -245,6 +245,18 @@ import AppKit
         m.timelineAccount = "work01"
         try await snapshot("timeline")
         m.timelineOpen = false
+        let obs = try await ObservationReport.read(PulsePeriod.recent.range(at: Date()))
+        precondition(obs.Total.rate == "66.7%" && obs.Total.Speed.Median == 90 && obs.Total.Canceled == 1)
+        precondition(obs.Models.count == 2 && obs.Models.last?.First.Median == nil)
+        let observatoryView = NSHostingView(rootView: ObservatoryDashboard().background(Color(nsColor: .windowBackgroundColor)))
+        panel.contentView = observatoryView
+        panel.setContentSize(CGSize(width: 820, height: 510))
+        try await Task.sleep(for: .milliseconds(500))
+        observatoryView.layoutSubtreeIfNeeded()
+        let shot = observatoryView.bitmapImageRepForCachingDisplay(in: observatoryView.bounds)!
+        observatoryView.cacheDisplay(in: observatoryView.bounds, to: shot)
+        try shot.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]+"/observatory.png"))
+        print("Observatory helper, decoding and dashboard OK")
         let pulseView = NSHostingView(rootView: PulseDashboard(model: m))
         panel.contentView = pulseView
         panel.setContentSize(CGSize(width: 440, height: 550))

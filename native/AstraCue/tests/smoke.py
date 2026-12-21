@@ -68,6 +68,10 @@ with tempfile.TemporaryDirectory() as home, HTTPServer(('127.0.0.1',0),Handler) 
     directory=Path(home)/'.config/magpie'
     directory.mkdir(parents=True)
     (directory/'gateway.json').write_text(json.dumps({'addr':'127.0.0.1:'+str(server.server_port)}))
+    now = datetime.now(timezone.utc).isoformat()
+    (directory/'usage.jsonl').write_text('\n'.join(json.dumps(dict(t=now,model=model,status=status,**fields)) for model,status,fields in [
+        ('gpt-6.3-astra',200,dict(ms=3500,ttft_ms=500,out=270,tries=2)),
+        ('gpt-6.3-astra',529,{}), ('gpt-6-luna',200,{}), ('gpt-6-luna',499,dict(err_type='agent_canceled'))]))
     threading.Thread(target=server.serve_forever,daemon=True).start()
     subprocess.run([binary,output],env=dict(os.environ, HOME=home, ASTRACUE_TEST='fixture'),check=True,timeout=85)
     server.shutdown()

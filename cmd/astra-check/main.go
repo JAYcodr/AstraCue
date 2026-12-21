@@ -282,6 +282,9 @@ dispatch:
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "observatory" {
+		os.Exit(observe(os.Args[2:]))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	enc := json.NewEncoder(os.Stdout)

@@ -11,6 +11,6 @@ xcrun swiftc -swift-version 6 -module-cache-path "$out/swift" -target arm64-appl
 cp "$app/Contents/Info.plist" "$out/Contents/"
 cp "$app/Contents/MacOS/astra-check" "$out/Contents/MacOS/"
 cp -R "$app/Contents/Resources" "$out/Contents/"
-xcrun swiftc -swift-version 6 -module-cache-path "$out/swift" -target arm64-apple-macos14.0 -parse-as-library native/AstraCue/{Dial,Timeline,Pulse,DotScorer,Model,Views,Orbit,RiskNotch,HoverHelp,tests/Smoke}.swift -o "$out/Contents/MacOS/Smoke"
+xcrun swiftc -swift-version 6 -module-cache-path "$out/swift" -target arm64-apple-macos14.0 -parse-as-library native/AstraCue/{Dial,Timeline,Pulse,Observatory,DotScorer,Model,Views,Orbit,RiskNotch,HoverHelp,tests/Smoke}.swift -o "$out/Contents/MacOS/Smoke"
 python3 native/AstraCue/tests/smoke.py "$out/Contents/MacOS/Smoke" "$bank" "$out"
 echo "$out"

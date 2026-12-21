@@ -28,6 +28,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     lazy var orbit = Orbit(model)
     lazy var notch = RiskNotch(orbit)
 
+    private var observatoryWindow: NSWindow?
+    @objc func showObservatory() {
+        if observatoryWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: ObservatoryDashboard()))
+            window.title = "Observatory · 网关观测"
+            window.isReleasedWhenClosed = false
+            window.center()
+            window.delegate = self
+            observatoryWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        observatoryWindow?.makeKeyAndOrderFront(nil)
+    }
+
     private var pulseWindow: NSWindow?
     @objc func showPulse() {
         if pulseWindow == nil {
@@ -45,6 +59,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === observatoryWindow {
+            observatoryWindow = nil
+        }
         if let window = notification.object as? NSWindow, window === pulseWindow {
             pulseWindow = nil
         }
@@ -76,6 +93,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let id = item.representedObject as? String { orbit.acknowledge(id) }
     }
     func addOrbit(_ menu: NSMenu) {
+        menu.addItem(withTitle: "Observatory · 网关观测…", action: #selector(showObservatory), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Pulse · 异常与每日简报…", action: #selector(showPulse), keyEquivalent: "").target = self
         menu.addItem(.separator())
         let toggle = menu.addItem(withTitle: "Orbit · Luna 6 自动预热", action: #selector(toggleOrbit), keyEquivalent: "")
