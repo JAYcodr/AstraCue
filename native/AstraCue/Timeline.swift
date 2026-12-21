@@ -122,11 +122,29 @@ final class TimelineStore {
     }
 }
 
+struct TimelineHistory {
+    let entries: [Observation]
+    let models: [String]
+    let episodes: [String: Episode]
+
+    init(_ rows: [Observation], target: String?) {
+        let groups = Dictionary(grouping: rows, by: \.target)
+        models = groups.keys.sorted()
+        if let target, let selected = groups[target] {
+            entries = selected
+            episodes = Episode.latest(selected).map { [target: $0] } ?? [:]
+        } else {
+            entries = rows
+            episodes = groups.compactMapValues(Episode.latest)
+        }
+    }
+}
+
 struct AccountTimelineView: View {
     @EnvironmentObject var m: Model
     @State private var query = ""
     @State private var rows = [Observation]()
-    @State private var target = ""
+    @State private var target: String?
 
     var body: some View {
         VStack(spacing: 12) {
@@ -158,10 +176,7 @@ struct AccountTimelineView: View {
     private func reload(reset: Bool) {
         guard let id = m.timelineAccount else { rows = []; return }
         rows = m.observations(id)
-        if reset || target.isEmpty {
-            let supported = m.accounts.first { $0.id == id }?.models ?? []
-            target = rows.contains { $0.target == m.target } ? m.target : rows.first?.target ?? supported.first ?? ""
-        }
+        if reset { target = nil }
     }
 
     private func star(_ a: Account) -> some View {
@@ -203,8 +218,9 @@ struct AccountTimelineView: View {
     }
 
     private func detail(_ a: Account) -> some View {
-        let entries = rows.filter { $0.target == target }
-        let models = Set(rows.map(\.target) + a.models).sorted()
+        let history = TimelineHistory(rows, target: target)
+        let entries = history.entries
+        let models = history.models
         let valid = entries.filter { ["match","mismatch"].contains($0.event.kind) }
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -217,37 +233,46 @@ struct AccountTimelineView: View {
                 TextField("本机备注", text: Binding(get: { m.notes[a.id] ?? "" },
                     set: { m.notes[a.id] = String($0.prefix(100)) })).textFieldStyle(.roundedBorder)
             }
-            HStack {
-                Text("模型").foregroundStyle(.secondary)
-                MenuFace(title: models.isEmpty ? "暂无模型" : target)
-                    .overlay {
-                        CuePopup(titles: models, selected: models.firstIndex(of: target)) { target = models[$0] }
-                    }.disabled(models.isEmpty)
-                    .hoverHelp("时间线模型", "仅切换历史记录，不改变主面板的检测目标。")
+            if models.count > 1 {
+                let options: [String?] = [nil] + models
+                let titles = ["全部模型"] + models
+                let index = options.firstIndex(of: target) ?? 0
+                HStack {
+                    Text("筛选").foregroundStyle(.secondary)
+                    MenuFace(title: titles[index])
+                        .overlay {
+                            CuePopup(titles: titles, selected: index) { target = options[$0] }
+                        }
+                        .hoverHelp("时间线模型", "仅筛选该账号已检测的模型，不改变主面板的检测目标。")
+                }
             }
             VStack(alignment: .leading, spacing: 7) {
                 Text("匹配 \(valid.filter { $0.event.kind == "match" }.count) / \(valid.count) 次有效检测 · 待确认 \(entries.count - valid.count)")
-                if let episode = Episode.latest(entries) {
-                    Text("最近异常  " + episode.start.formatted())
-                    Text(episode.end.map { "重新匹配  " + $0.formatted() } ?? "尚未观察到重新匹配")
-                        .foregroundStyle(episode.end == nil ? Dial.orange : Color.green)
+                ForEach(history.episodes.keys.sorted(), id: \.self) { model in
+                    if let episode = history.episodes[model] {
+                        if target == nil && models.count > 1 { Text(model).fontWeight(.medium) }
+                        Text("最近异常  " + episode.start.formatted())
+                        Text(episode.end.map { "重新匹配  " + $0.formatted() } ?? "尚未观察到重新匹配")
+                            .foregroundStyle(episode.end == nil ? Dial.orange : Color.green)
+                    }
                 }
             }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12).background(Dial.raised, in: RoundedRectangle(cornerRadius: 14))
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if entries.isEmpty { Text("该模型暂无检测记录").foregroundStyle(.secondary) }
+                    if entries.isEmpty { Text("该账号暂无检测记录").foregroundStyle(.secondary) }
                     ForEach(entries) { row in
                         HStack(alignment: .top, spacing: 10) {
                             Circle().fill(row.event.kind == "match" ? Color.green : row.event.kind == "mismatch" ? Dial.orange : Color.yellow)
                                 .frame(width: 8, height: 8).padding(.top, 5)
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    Text(row.title).fontWeight(.medium)
+                                    Text(row.target).fontWeight(.semibold)
+                                    Text(row.title).font(.caption)
                                     Spacer()
                                     Text(row.source).font(.caption).foregroundStyle(.secondary)
                                 }
-                                if let candidate = row.event.prediction { Text(candidate).font(.caption) }
+                                if let candidate = row.event.prediction { Text("指纹识别为 \(candidate)").font(.caption) }
                                 if row.event.confidence != nil { Text(row.event.scoreText).font(.caption) }
                                 Text(row.date.formatted(date: .numeric, time: .standard) + " · 库 " + (row.bank ?? "未知"))
                                     .font(.caption2).foregroundStyle(.secondary)

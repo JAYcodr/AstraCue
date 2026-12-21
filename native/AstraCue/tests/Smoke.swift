@@ -244,6 +244,14 @@ import AppKit
         try await snapshot("directory")
         m.timelineAccount = "work01"
         try await snapshot("timeline")
+        precondition(!anchors(panel.contentView!).contains { $0.title == "时间线模型" })
+        let mixed = [Observation(target: "B", source: "手动", date: t, event: Event(kind: "match"), bank: nil),
+                     Observation(target: "A", source: "Orbit", date: t.addingTimeInterval(-1), event: Event(kind: "mismatch"), bank: nil)]
+        let all = TimelineHistory(mixed, target: nil)
+        precondition(all.entries.map(\.target) == ["B", "A"] && all.models == ["A", "B"])
+        precondition(all.episodes.count == 1 && all.episodes["A"]?.end == nil)
+        let onlyB = TimelineHistory(mixed, target: "B")
+        precondition(onlyB.entries.count == 1 && onlyB.entries.first?.target == "B" && onlyB.episodes.isEmpty)
         m.timelineOpen = false
         let obs = try await ObservationReport.read(PulsePeriod.recent.range(at: Date()))
         precondition(obs.Total.rate == "66.7%" && obs.Total.Speed.Median == 90 && obs.Total.Canceled == 1)
@@ -280,10 +288,11 @@ import AppKit
         m.timelineAccount = "studio"
         try await snapshot("models")
         let historyPicker = popup("时间线模型")
-        precondition(historyPicker.numberOfItems == 2)
-        select(historyPicker, 1)
+        precondition(historyPicker.itemTitles == ["全部模型", "gpt-5.6-luna", "gpt-6.3-astra"])
+        precondition(historyPicker.indexOfSelectedItem == 0)
+        select(historyPicker, 2)
         try await Task.sleep(for: .milliseconds(80))
-        precondition(historyPicker.indexOfSelectedItem == 1 && m.target == "gpt-5.6-luna")
+        precondition(historyPicker.indexOfSelectedItem == 2 && m.target == "gpt-5.6-luna")
         m.timelineOpen = false
         print("Target selection, isolated history, clickable details and top 3 OK")
         m.showDot = true
