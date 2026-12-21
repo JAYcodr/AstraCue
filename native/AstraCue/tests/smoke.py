@@ -1,5 +1,6 @@
 """Exercise the native model, helper process and local scorer against synthetic accounts."""
 import json, os, subprocess, sys, tempfile, threading
+from datetime import datetime, timedelta, timezone
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -22,20 +23,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(body).encode())
 
+    def quotas(self):
+        Handler.warming = True
+        reset = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+        self.reply(dict(data=[
+            dict(provider='codex', pin='codex/work01', windows=[dict(name='5 hours',used=0), dict(name='7 days',used=18)]),
+            dict(provider='codex', pin='codex/studio', windows=[dict(name='5 hours',used=35,resetsAt=reset), dict(name='7 days',used=100)])
+        ]))
+
     def do_GET(self):
         if self.path.startswith('/v1/magpie/quotas'):
-            Handler.warming = True
-            self.reply(dict(data=[dict(provider='codex',pin='codex/work01',windows=[dict(name='5 hours',used=0)])]))
+            self.quotas()
             return
         assert self.path == '/v1/magpie/accounts?provider=codex&models=1'
         self.reply(dict(data=[dict(id=v, label=v+'.astracue.test@example.com', plan='plus', on=i in (0,2),
-                                   provider='codex', pin='codex/'+v, kind='account', models=['gpt-6.3-astra','outside'] + (['gpt-6-luna'] if Handler.warming and i==0 else []) + (['codex/gpt-5.6-luna'] if i==2 else []))
+                                   provider='codex', pin='codex/'+v, kind='account', models=['gpt-6.3-astra','outside'] + (['gpt-6-luna'] if Handler.warming and i in (0,2) else []) + (['codex/gpt-5.6-luna'] if i==2 else []))
                               for i,v in enumerate(ids)]))
 
     def do_POST(self):
         if self.path.startswith('/v1/magpie/quotas'):
-            Handler.warming = True
-            self.reply(dict(data=[dict(provider='codex',pin='codex/work01',windows=[dict(name='5 hours',used=0)])]))
+            self.quotas()
             return
         assert self.path == '/v1/responses'
         data=json.loads(self.rfile.read(int(self.headers['content-length'])))

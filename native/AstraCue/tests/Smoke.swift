@@ -11,6 +11,39 @@ import AppKit
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let path = CommandLine.arguments[1] + "/" + suite + ".sqlite"
+        let fixture = Model(defaults: defaults, timelinePath: path + ".pulse")
+        let midnight = Calendar.current.startOfDay(for: Date())
+        func record(_ id: String, _ kind: String, _ offset: Double, _ target: String = "A", _ reason: String? = nil) {
+            fixture.logCheck(Event(kind: kind, reason: reason), id: id, target: target,
+                             date: midnight.addingTimeInterval(offset), source: "手动")
+        }
+        record("one", "mismatch", -60)
+        record("one", "mismatch", -50)
+        record("two", "mismatch", -40, "B")
+        precondition(fixture.pulseInbox.title.isEmpty)
+        record("two", "mismatch", -30)
+        precondition(fixture.pulseInbox.alerts.count == 1)
+        fixture.pulseInbox = PulseInbox()
+        record("three", "mismatch", -20)
+        record("one", "unknown", -10, "A", "HTTP 529")
+        record("one", "match", -5, "B")
+        precondition(fixture.pulseInbox.title.isEmpty)
+        record("one", "match", 0)
+        record("one", "match", 0)
+        precondition(fixture.pulseInbox.recoveries == ["one"])
+        let reboot = Model(defaults: defaults, timelinePath: path + ".pulse")
+        let then = midnight.addingTimeInterval(60)
+        let today = try reboot.pulse(PulsePeriod.today.range(at: then))
+        let yesterday = try reboot.pulse(PulsePeriod.yesterday.range(at: then))
+        precondition(today.map(\.recovered) == [true,false] && yesterday.count == 7)
+        let report = PulseReport(rows: yesterday)
+        precondition(report.accounts == 3 && report.groups.count == 3)
+        precondition(report.groups.contains { $0.accounts.count == 3 && $0.rows.count == 4 })
+        reboot.logCheck(Event(kind: "mismatch"), id: "four", target: "A", date: then, source: "Orbit")
+        precondition(reboot.pulseInbox.title.isEmpty)
+        record("five", "mismatch", 2000)
+        precondition(fixture.pulseInbox.alerts.isEmpty)
+        print("Pulse aggregation, deduplication, expiry, midnight, model isolation and recovery OK")
         let m = Model(defaults: defaults, timelinePath: path)
         precondition(!m.dotLoading)
         let panel = CuePanel(contentRect: .zero, styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
@@ -212,6 +245,14 @@ import AppKit
         m.timelineAccount = "work01"
         try await snapshot("timeline")
         m.timelineOpen = false
+        let pulseView = NSHostingView(rootView: PulseDashboard(model: m))
+        panel.contentView = pulseView
+        panel.setContentSize(CGSize(width: 440, height: 550))
+        try await Task.sleep(for: .milliseconds(350))
+        pulseView.layoutSubtreeIfNeeded()
+        let image = pulseView.bitmapImageRepForCachingDisplay(in: pulseView.bounds)!
+        pulseView.cacheDisplay(in: pulseView.bounds, to: image)
+        try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]+"/pulse.png"))
         print("Timeline migration, aliases, search, smart selection and recovery OK")
         m.choose("gpt-5.6-luna")
         precondition(m.picked.map(\.id) == ["studio"] && m.results.isEmpty)
@@ -296,13 +337,43 @@ import AppKit
                 precondition(OrbitPlan(pool, records, now: t+1).due == nil)
             }
         }
+        let sample = Date()
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: sample)!
+        precondition(orbit.budget.limit == 30)
+        orbit.setLimit(0)
+        precondition(!orbit.budget.reserve(at: sample))
+        orbit.refreshOnly()
+        for _ in 0..<200 where orbit.reading { try await Task.sleep(for: .milliseconds(50)) }
+        precondition(orbit.slots.count == 5 && orbit.slots.contains { $0.skip == "disabled" })
+        precondition(orbit.slots.contains { $0.skip == "week" && $0.weekUsed == 100 && $0.fiveUsed == 35 && $0.reset > 0 })
+        precondition(orbit.records.isEmpty && !orbit.enabled)
+        var active = OrbitSlot(id: "a", reset: now + 600, stale: false)
+        precondition(active.window(OrbitRecord(), now: now).confirmed)
+        active.estimated = true
+        precondition(!active.window(OrbitRecord(), now: now).confirmed)
+        active.skip = "week"
+        precondition(OrbitPlan([active], [:], now: now).count == 0)
         orbit.toggle()
+        for _ in 0..<200 where !orbit.status.contains("预算不足") { try await Task.sleep(for: .milliseconds(50)) }
+        precondition(orbit.status.contains("预算不足") && orbit.records.isEmpty)
+        orbit.setLimit(3)
+        orbit.start()
         for _ in 0..<200 where orbit.lastEvent.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
         precondition(orbit.pending == ["work01"], orbit.status + orbit.lastEvent)
         precondition(m.observations("work01").contains { $0.source == "Orbit" && $0.target == "gpt-6-luna" })
+        precondition(orbit.budget.reserved(at: sample) == 3)
+        precondition(!orbit.budget.reserve(at: sample) && orbit.budget.available(at: tomorrow))
+        let dashboard = NSHostingView(rootView: OrbitDashboard(orbit: orbit))
+        panel.contentView = dashboard
+        panel.setContentSize(dashboard.fittingSize)
+        try await Task.sleep(for: .milliseconds(350))
+        let bitmap = dashboard.bitmapImageRepForCachingDisplay(in: dashboard.bounds)!
+        dashboard.cacheDisplay(in: dashboard.bounds, to: bitmap)
+        try bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[1]+"/orbit.png"))
         orbit.toggle()
         orbit.flag("studio", "Astra 指纹异常 · gpt-5.6-luna")
         let restoredOrbit = Orbit(m, defaults: defaults)
+        precondition(!restoredOrbit.budget.available(at: sample))
         precondition(restoredOrbit.pending.count == 2)
         let slots = [OrbitSlot(id:"work01",reset:0,stale:false),OrbitSlot(id:"extra",reset:0,stale:false)]
         precondition(OrbitPlan(slots,restoredOrbit.records,now:now).count == 1)

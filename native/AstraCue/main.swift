@@ -28,6 +28,40 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     lazy var orbit = Orbit(model)
     lazy var notch = RiskNotch(orbit)
 
+    private var pulseWindow: NSWindow?
+    @objc func showPulse() {
+        if pulseWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: PulseDashboard(model: model)))
+            window.title = "Pulse · 异常与每日简报"
+            window.isReleasedWhenClosed = false
+            window.center()
+            window.delegate = self
+            pulseWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        pulseWindow?.makeKeyAndOrderFront(nil)
+        model.pulseInbox = PulseInbox()
+        updateStatus()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window = notification.object as? NSWindow, window === pulseWindow {
+            pulseWindow = nil
+        }
+    }
+
+    private var orbitWindow: NSWindow?
+    @objc func showOrbit() {
+        if orbitWindow == nil {
+            let window = NSWindow(contentViewController: NSHostingController(rootView: OrbitDashboard(orbit: orbit)))
+            window.title = "Orbit · 窗口与预算"
+            window.isReleasedWhenClosed = false
+            window.center()
+            orbitWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        orbitWindow?.makeKeyAndOrderFront(nil)
+    }
     @objc func toggleOrbit() {
         orbit.toggle()
         model.orbitOn = orbit.enabled
@@ -42,7 +76,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let id = item.representedObject as? String { orbit.acknowledge(id) }
     }
     func addOrbit(_ menu: NSMenu) {
+        menu.addItem(withTitle: "Pulse · 异常与每日简报…", action: #selector(showPulse), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         let toggle = menu.addItem(withTitle: "Orbit · Luna 6 自动预热", action: #selector(toggleOrbit), keyEquivalent: "")
+        menu.addItem(withTitle: "窗口与预算…    今日已预留 \(orbit.budget.reserved(at: Date())) / \(orbit.budget.limit) 条", action: #selector(showOrbit), keyEquivalent: "").target = self
         toggle.state = orbit.enabled ? .on : .off
         toggle.target = self
         menu.addItem(withTitle: orbit.enabled ? orbit.status : "每个窗口 3 条 Luna 6 请求，会消耗额度", action: nil, keyEquivalent: "")
@@ -79,10 +116,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var originKey: String { compact ? "compactOrigin" : "fullOrigin" }
 
     func updateStatus() {
-        item.length = model.testing ? NSStatusItem.variableLength : NSStatusItem.squareLength
-        item.button?.imagePosition = model.testing ? .imageLeading : .imageOnly
-        item.button?.title = model.testing ? " \(model.completed)/\(model.batch.count)" : ""
-        item.button?.toolTip = "AstraCue · 左键打开，右键更多 · 本轮不匹配 \(model.count("mismatch"))"
+        let pulse = model.pulseInbox.title
+        let expanded = model.testing || !pulse.isEmpty
+        item.length = expanded ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        item.button?.imagePosition = expanded ? .imageLeading : .imageOnly
+        item.button?.title = model.testing ? " \(model.completed)/\(model.batch.count)" : (pulse.isEmpty ? "" : " " + pulse)
+        item.button?.toolTip = "AstraCue · 左键打开，右键更多 · 本轮不匹配 \(model.count("mismatch"))" + (pulse.isEmpty ? "" : " · Pulse " + pulse)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -140,7 +179,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
-        guard panel.isVisible else { return }
+        guard notification.object as? NSWindow === panel, panel.isVisible else { return }
         UserDefaults.standard.set(NSStringFromPoint(panel.frame.origin), forKey: originKey)
     }
 

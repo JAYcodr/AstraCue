@@ -14,10 +14,13 @@ import (
 const luna6 = "gpt-6-luna"
 
 type orbitSlot struct {
-	ID        string `json:"id"`
-	Reset     int64  `json:"reset"` // zero only for an idle window
-	Estimated bool   `json:"estimated,omitempty"`
-	Stale     bool   `json:"stale"`
+	Skip      string   `json:"skip,omitempty"`
+	FiveUsed  *float64 `json:"five_used,omitempty"`
+	WeekUsed  *float64 `json:"week_used,omitempty"`
+	ID        string   `json:"id"`
+	Reset     int64    `json:"reset"` // zero only for an idle window
+	Estimated bool     `json:"estimated,omitempty"`
+	Stale     bool     `json:"stale"`
 }
 type orbitSpan struct {
 	Name, Lane             string
@@ -33,16 +36,29 @@ type orbitQuota struct {
 
 func (q orbitQuota) slot(a account, now time.Time) (orbitSlot, bool) {
 	s := orbitSlot{ID: a.ID}
-	if a.Off || !slices.Contains(a.Models, luna6) || q.Provider != "codex" || q.From != "" || q.Pin != "codex/"+a.ID || q.Error != "" || q.ReadError != "" {
+	reject := func(reason string) (orbitSlot, bool) {
+		s.Skip = reason
 		return s, false
 	}
-	if a.Plan == "" && q.Plan == "" {
-		return s, false
+	if a.Off {
+		return reject("disabled")
+	}
+	if !slices.Contains(a.Models, luna6) {
+		return reject("model")
 	}
 	for _, p := range []string{a.Plan, q.Plan} {
 		if p != "" && !strings.EqualFold(strings.TrimSpace(p), "plus") && !strings.EqualFold(strings.TrimSpace(p), "chatgpt plus") {
-			return s, false
+			return reject("plan")
 		}
+	}
+	if q.Provider != "codex" || q.From != "" || q.Pin != "codex/"+a.ID {
+		return reject("missing")
+	}
+	if q.Error != "" || q.ReadError != "" {
+		return reject("read")
+	}
+	if a.Plan == "" && q.Plan == "" {
+		return reject("plan")
 	}
 	read := q.ReadAt
 	if read.IsZero() {
@@ -58,23 +74,25 @@ func (q orbitQuota) slot(a account, now time.Time) (orbitSlot, bool) {
 			continue
 		}
 		if w.Used == nil || *w.Used < 0 {
-			return s, false
+			return reject("invalid")
 		}
 		if !w.NotReadSince.IsZero() {
 			s.Stale = true
 		}
 		if w.Name == "7 days" {
-			if *w.Used >= 100 {
-				return s, false
+			if s.WeekUsed != nil {
+				return reject("invalid")
 			}
+			s.WeekUsed = w.Used
 			continue
 		}
 		if found {
-			return s, false
+			return reject("invalid")
 		}
 		found = true
+		s.FiveUsed = w.Used
 		if *w.Used > 0 && w.ResetsAt.IsZero() {
-			return s, false
+			return reject("invalid")
 		}
 		// Magpie's idle Codex estimates slide with the reading. A recent
 		// gateway request overrides a rounded 0% until a better read arrives.
@@ -95,7 +113,13 @@ func (q orbitQuota) slot(a account, now time.Time) (orbitSlot, bool) {
 			s.Reset = q.LastServedAt.Add(5 * time.Hour).Unix()
 		}
 	}
-	return s, found
+	if !found {
+		return reject("window")
+	}
+	if s.WeekUsed != nil && *s.WeekUsed >= 100 {
+		return reject("week")
+	}
+	return s, true
 }
 
 func orbitPool(ctx context.Context, g gateway, fresh bool) ([]orbitSlot, error) {
@@ -120,12 +144,18 @@ func orbitPool(ctx context.Context, g gateway, fresh bool) ([]orbitSlot, error) 
 	var result []orbitSlot
 	now := time.Now()
 	for _, a := range rows {
+		slot, _ := (orbitQuota{}).slot(a, now)
 		for _, q := range cards.Data {
-			if slot, ok := q.slot(a, now); ok {
-				result = append(result, slot)
+			if q.Provider != "codex" || q.Pin != "codex/"+a.ID || q.From != "" {
+				continue
+			}
+			var ok bool
+			slot, ok = q.slot(a, now)
+			if ok {
 				break
 			}
 		}
+		result = append(result, slot)
 	}
 	return result, nil
 }
@@ -151,7 +181,7 @@ func runOrbit(ctx context.Context, g gateway, bank string, cmd command, emit fun
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(pool, func(s orbitSlot) bool { return s.ID == pick.ID && !s.Stale && s.Reset == 0 }) {
+	if !slices.ContainsFunc(pool, func(s orbitSlot) bool { return s.ID == pick.ID && s.Skip == "" && !s.Stale && s.Reset == 0 }) {
 		return errors.New("changed")
 	}
 	// The full three-question check runs in one window. No wait callback:

@@ -14,7 +14,7 @@ if [[ ${1:-} == --swift-only || ${1:-} == --with-helper ]]; then
         [[ -s "$file" ]] || { echo "Missing $file" >&2; exit 1; }
     done
     [[ -x "$mac/astra-check" ]] || exit 1
-    "${swift[@]}" -O "$src"/{Dial,Timeline,DotScorer,Views,Model,Orbit,RiskNotch,HoverHelp,AppUpdate,main}.swift -o "$tmp/AstraCue"
+    "${swift[@]}" -O "$src"/{Dial,Timeline,Pulse,DotScorer,Views,Model,Orbit,RiskNotch,HoverHelp,AppUpdate,main}.swift -o "$tmp/AstraCue"
     if [[ ${1:-} == --with-helper ]]; then
         go build -trimpath -ldflags="-s -w" -o "$tmp/astra-check" ./cmd/astra-check
         codesign --force --sign - "$tmp/astra-check"
@@ -48,7 +48,7 @@ done
 "${swift[@]}" -parse-as-library "$src/tests/Icon.swift" -o "$tmp/icon"
 "$tmp/icon" "$tmp/AstraCue.iconset"
 iconutil --convert icns "$tmp/AstraCue.iconset" --output "$res/AstraCue.icns"
-"${swift[@]}" -O "$src"/{Dial,Timeline,DotScorer,Views,Model,Orbit,RiskNotch,HoverHelp,AppUpdate,main}.swift -o "$mac/AstraCue"
+"${swift[@]}" -O "$src"/{Dial,Timeline,Pulse,DotScorer,Views,Model,Orbit,RiskNotch,HoverHelp,AppUpdate,main}.swift -o "$mac/AstraCue"
 codesign --force --sign - "$mac/astra-check"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

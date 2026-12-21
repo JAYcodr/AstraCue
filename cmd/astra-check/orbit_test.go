@@ -33,6 +33,9 @@ func TestOrbitWindows(t *testing.T) {
 	a.Plan = "Plus"
 	week = 100
 	check(false, 0, false)
+	if slot, ok := q.slot(a, now); ok || slot.Skip != "week" || *slot.WeekUsed != 100 || *slot.FiveUsed != 0 {
+		t.Fatal(slot)
+	}
 	week = 4
 	used = 100
 	q.Windows[0].ResetsAt = now.Add(time.Hour)
@@ -57,7 +60,7 @@ func TestOrbitThreeRequests(t *testing.T) {
 	}
 	answers := samples[fingerprint.Luna+"/group-1"]
 	var calls atomic.Int32
-	var fail, disable atomic.Bool
+	var fail, disable, exhausted atomic.Bool
 	g := fake(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/magpie/accounts":
@@ -67,6 +70,10 @@ func TestOrbitThreeRequests(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"data":[{"id":"a","kind":"account","provider":"codex","pin":"codex/a","on":true,"plan":"plus","models":["codex/gpt-6-luna"]}]}`)
 		case "/v1/magpie/quotas":
+			if exhausted.Load() {
+				fmt.Fprint(w, `{"data":[{"provider":"codex","pin":"codex/a","windows":[{"name":"5 hours","used":0},{"name":"7 days","used":100}]}]}`)
+				return
+			}
 			fmt.Fprint(w, `{"data":[{"provider":"codex","pin":"codex/a","windows":[{"name":"5 hours","used":0}]}]}`)
 		case "/v1/responses":
 			var body struct{ Model string }
@@ -85,6 +92,11 @@ func TestOrbitThreeRequests(t *testing.T) {
 		}
 	})
 	cmd := command{Action: "warm", Selected: []selection{{ID: "a"}}}
+	exhausted.Store(true)
+	if err := runOrbit(context.Background(), g, *bank, cmd, func(event) {}); err == nil || err.Error() != "changed" || calls.Load() != 0 {
+		t.Fatal("excluded account reached warm", err, calls.Load())
+	}
+	exhausted.Store(false)
 	for _, tc := range []struct {
 		failure, off bool
 		count        int32

@@ -181,12 +181,23 @@ final class Model: ObservableObject {
         }
     }
 
+    var pulseInbox = PulseInbox()
+
+    func pulse(_ range: ClosedRange<Date>) throws -> [PulseSample] {
+        guard let store else { throw TimelineStore.Failure.database }
+        return try store.pulse(from: range.lowerBound, through: range.upperBound)
+    }
+
     func logCheck(_ event: Event, id: String, target: String, date: Date, source: String) {
         guard let store else { return }
         let row = Observation(target: target, source: source, date: date, event: event, bank: bankVersion)
         do {
             try store.append(row, for: id)
             timelineRevision += 1
+            do {
+                pulseInbox.receive(try pulse(PulsePeriod.recent.range(at: date)))
+                statusChanged?()
+            } catch { storageWarning = "Pulse 暂时无法读取时间线" }
         } catch { storageWarning = "时间线写入失败，本次记录未保存" }
     }
 

@@ -60,6 +60,7 @@ final class TimelineStore {
         try execute("""
             CREATE TABLE IF NOT EXISTS checks(account TEXT NOT NULL, stamp REAL NOT NULL, payload BLOB NOT NULL);
             CREATE INDEX IF NOT EXISTS by_account ON checks(account, stamp DESC);
+            CREATE INDEX IF NOT EXISTS by_stamp ON checks(stamp);
             CREATE TABLE IF NOT EXISTS imports(name TEXT PRIMARY KEY);
             """)
     }
@@ -256,6 +257,43 @@ struct AccountTimelineView: View {
                     }
                 }
             }.id(target)
+        }
+    }
+}
+
+extension TimelineStore {
+    // Look behind the interval for a decisive result, including across midnight or restart.
+    func pulse(from start: Date, through end: Date) throws -> [PulseSample] {
+        let sql = """
+        SELECT c.account, c.stamp, json_extract(CAST(c.payload AS TEXT),'$.target') AS model,
+               json_extract(CAST(c.payload AS TEXT),'$.event.kind') AS kind,
+               json_extract(CAST(c.payload AS TEXT),'$.event.reason'),
+               CASE WHEN json_extract(CAST(c.payload AS TEXT),'$.event.kind')='match' THEN (
+                 SELECT json_extract(CAST(p.payload AS TEXT),'$.event.kind') FROM checks p
+                 WHERE p.account=c.account AND p.stamp<=c.stamp
+                   AND (p.stamp<c.stamp OR p.rowid<c.rowid)
+                   AND json_extract(CAST(p.payload AS TEXT),'$.target')=json_extract(CAST(c.payload AS TEXT),'$.target')
+                   AND json_extract(CAST(p.payload AS TEXT),'$.event.kind') IN ('match','mismatch')
+                 ORDER BY p.stamp DESC,p.rowid DESC LIMIT 1
+               ) END
+        FROM checks c WHERE c.stamp BETWEEN ? AND ? ORDER BY c.stamp,c.rowid
+        """
+        var query: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK, let query else { throw Failure.database }
+        defer { sqlite3_finalize(query) }
+        sqlite3_bind_double(query, 1, start.timeIntervalSince1970)
+        sqlite3_bind_double(query, 2, end.timeIntervalSince1970)
+        func field(_ i: Int32) -> String? { sqlite3_column_text(query, i).map { String(cString: $0) } }
+        var samples = [PulseSample]()
+        while true {
+            switch sqlite3_step(query) {
+            case SQLITE_DONE: return samples
+            case SQLITE_ROW:
+                guard let account = field(0), let model = field(2), let kind = field(3) else { throw Failure.database }
+                samples.append(PulseSample(account: account, date: Date(timeIntervalSince1970: sqlite3_column_double(query, 1)),
+                                           model: model, kind: kind, reason: field(4), recovered: field(5) == "mismatch"))
+            default: throw Failure.database
+            }
         }
     }
 }

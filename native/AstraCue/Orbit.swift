@@ -1,10 +1,13 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 struct OrbitSlot: Codable {
     let id: String
     let reset: Double
     let stale: Bool
+    var skip: String?
+    var fiveUsed, weekUsed: Double?
     var estimated: Bool? = nil
 }
 
@@ -26,7 +29,7 @@ struct OrbitPlan {
     var interval: Double { Self.period / Double(max(1, count)) }
 
     init(_ slots: [OrbitSlot], _ records: [String:OrbitRecord], now: Double) {
-        let pool = slots.filter { records[$0.id]?.risk == nil }
+        let pool = slots.filter { $0.skip == nil && records[$0.id]?.risk == nil }
         count = pool.count
         var latest = 0.0
         var idle = [(String, Double)]()
@@ -62,7 +65,45 @@ private struct OrbitReply: Decodable {
     var question: Int?
 }
 
-@MainActor final class Orbit {
+struct OrbitBudget {
+    let defaults: UserDefaults
+    var limit: Int { defaults.object(forKey: "orbit.limit") as? Int ?? 30 }
+    func reserved(at date: Date) -> Int {
+        let day = Calendar.current.startOfDay(for: date).timeIntervalSince1970
+        guard let entry = defaults.dictionary(forKey: "orbit.reservation"),
+              entry["day"] as? Double == day else { return 0 }
+        return entry["count"] as? Int ?? 0
+    }
+    func available(at date: Date) -> Bool { limit - reserved(at: date) >= 3 }
+    @MainActor func reserve(at date: Date) -> Bool {
+        guard available(at: date) else { return false }
+        defaults.set(["day": Calendar.current.startOfDay(for: date).timeIntervalSince1970,
+                      "count": reserved(at: date) + 3] as [String:Any], forKey: "orbit.reservation")
+        return true
+    }
+}
+
+@MainActor final class Orbit: ObservableObject {
+    @Published private(set) var slots = [OrbitSlot]()
+    @Published private(set) var synced: Date?
+    @Published private(set) var reading = false
+    var budget: OrbitBudget { OrbitBudget(defaults: defaults) }
+    func setLimit(_ limit: Int) {
+        defaults.set(max(0, limit), forKey: "orbit.limit")
+        if enabled && !working {
+            status = budget.available(at: Date()) ? "等待下一次调度评估" : "今日预算不足一轮 · 已停止预热"
+        }
+        objectWillChange.send()
+    }
+    func refreshOnly() {
+        guard !enabled, !reading, !working else { return }
+        reading = true
+        task = Task {
+            defer { reading = false }
+            await tick(preview: true)
+        }
+    }
+
     private let defaults: UserDefaults
     private let model: Model
     private var task: Task<Void,Never>?
@@ -70,8 +111,8 @@ private struct OrbitReply: Decodable {
     private var worker: Process?
     private var lastFresh = Date.distantPast
     private var generation = 0
-    private(set) var records: [String:OrbitRecord]
-    private(set) var status = "未开启"
+    @Published private(set) var records: [String:OrbitRecord]
+    @Published private(set) var status = "未开启"
     private(set) var lastEvent = ""
     var enabled: Bool { defaults.bool(forKey: "orbit.enabled") }
     var risks: [String] { records.keys.filter { records[$0]?.risk != nil }.sorted() }
@@ -203,13 +244,17 @@ private struct OrbitReply: Decodable {
         throw CocoaError(.fileReadUnknown)
     }
 
-    private func tick() async {
+    private func tick(preview: Bool = false) async {
         do {
-            let fresh = Date().timeIntervalSince(lastFresh) >= 600
+            let fresh = preview || Date().timeIntervalSince(lastFresh) >= 600
             let snapshot = try await send("orbit", fresh: fresh)
             guard snapshot.kind == "orbit" else { status = "等待 Magpie 额度同步"; return }
             if fresh { lastFresh = Date() }
-            let slots = snapshot.pool ?? []
+            guard !Task.isCancelled else { return }
+            slots = snapshot.pool ?? []
+            synced = Date()
+            for slot in slots { _ = name(slot.id) }
+            if preview { status = "未开启 · 仅查看额度"; return }
             var updated = false
             for s in slots where s.reset > now && !s.stale && s.estimated != true {
                 guard let rec = records[s.id], rec.last > 0, rec.last + OrbitPlan.period > now,
@@ -225,7 +270,9 @@ private struct OrbitReply: Decodable {
             if plan.next.isFinite && plan.next > now {
                 status += " · " + Date(timeIntervalSince1970: plan.next).formatted(date: .omitted, time: .shortened) + " 再评估"
             }
-            guard let id = plan.due, !model.busy, records[id]?.risk == nil else { return }
+            guard budget.available(at: Date()) else { status = "今日预算不足一轮 · 已停止预热"; return }
+            guard let id = plan.due, enabled, !model.busy, records[id]?.risk == nil,
+                  budget.reserve(at: Date()) else { return }
             let started = now
             var rec = records[id] ?? OrbitRecord()
             // Reserve before spawning. Even a crash after a POST cannot trigger a burst on restart.
@@ -255,11 +302,126 @@ private struct OrbitReply: Decodable {
                 lastEvent = name(id) + " · Luna 已响应，窗口待确认 · " + result
                 if reply.kind == "mismatch" { flag(id, "Luna 6 三题检测 · 疑似 Luna 5.6") }
             }
-            status = "等待额度同步"
+            status = budget.available(at: Date()) ? "等待额度同步" : "今日预算不足一轮 · 已停止预热"
             lastFresh = .distantPast
             save()
         } catch {
             if !Task.isCancelled { status = "同步中断 · 稍后重试" }
         }
+    }
+}
+
+extension OrbitSlot {
+    func window(_ record: OrbitRecord, now: Double) -> (end: Double, confirmed: Bool) {
+        if reset > now { return (reset, !stale && estimated != true) }
+        if record.heldUntil > now { return (record.heldUntil, record.confirmed == true) }
+        return (0, false)
+    }
+
+    func reason(_ record: OrbitRecord, now: Double) -> String? {
+        if record.risk != nil { return "风险暂停 · 需手动恢复" }
+        if let skip {
+            return ["disabled":"账号已停用", "model":"未列出 Luna 6", "plan":"未确认 Plus 方案",
+                    "missing":"无对应额度", "read":"额度读取失败", "invalid":"窗口数据异常",
+                    "window":"缺少五小时窗口", "week":"周额度已用尽"][skip] ?? "不可用"
+        }
+        if stale { return "数据过期 · 需复核" }
+        if window(record, now: now).end > now { return "等待窗口重置" }
+        if record.retry > now {
+            return "冷却至 " + Date(timeIntervalSince1970: record.retry).formatted(date: .omitted, time: .shortened)
+        }
+        return nil
+    }
+}
+
+struct OrbitDashboard: View {
+    @ObservedObject var orbit: Orbit
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { clock in
+            let date = clock.date
+            let budget = orbit.budget
+            let used = budget.reserved(at: date)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Image(systemName: "circle.dotted.circle").font(.title).foregroundStyle(.teal)
+                    VStack(alignment: .leading) {
+                        Text("Orbit  /  Luna 6").font(.title3.bold())
+                        Text(orbit.status).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if !orbit.enabled {
+                        Button("仅读取额度") { orbit.refreshOnly() }.disabled(orbit.reading)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("今日预留  \(used) / \(budget.limit) 条").bold()
+                        Spacer()
+                        Stepper("每日上限", value: Binding(get: { orbit.budget.limit },
+                            set: { orbit.setLimit($0) }), in: 0...9999, step: 3)
+                        Button("暂停") { orbit.setLimit(0) }
+                        Button("恢复 30 条") { orbit.setLimit(30) }
+                    }
+                    ProgressView(value: Double(min(used, budget.limit)), total: Double(max(1, budget.limit)))
+                        .tint(budget.available(at: date) ? .teal : .orange)
+                    Text("每轮预留 3 条，复核失败或中断也计入。当地午夜清零，手动检测另计。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }.padding(14).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                HStack {
+                    Text("五小时窗口 · \(orbit.slots.count) 个账号").bold()
+                    Spacer()
+                    if let synced = orbit.synced {
+                        Text("快照 " + synced.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                    }
+                }
+                if orbit.slots.isEmpty {
+                    ContentUnavailableView(orbit.synced == nil ? "尚未读取额度" : "清单为空", systemImage: "clock")
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(orbit.slots, id: \.id) { slot in
+                                row(slot, date)
+                                Divider()
+                            }
+                        }
+                    }
+                }
+            }.monospacedDigit().padding(20).frame(width: 536, height: 560)
+                .background(Color(nsColor: .windowBackgroundColor))
+        }
+    }
+
+    private func remaining(_ used: Double?) -> String {
+        guard let used else { return "—" }
+        return max(0, 100 - used).formatted(.number.precision(.fractionLength(0...1))) + "%"
+    }
+
+    private func row(_ slot: OrbitSlot, _ date: Date) -> some View {
+        let now = date.timeIntervalSince1970
+        let record = orbit.records[slot.id] ?? OrbitRecord()
+        let window = slot.window(record, now: now)
+        let color: Color = window.confirmed ? .teal : .orange
+        let reason = slot.reason(record, now: now) ?? (!orbit.enabled ? "自动预热已关闭" :
+            orbit.budget.available(at: date) ? "空闲 · 等待调度复核" : "预算不足一轮")
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(orbit.name(slot.id)).bold()
+                Spacer()
+                Text(reason).foregroundStyle(record.risk != nil ? Color.orange : .secondary)
+            }
+            if window.end > now {
+                let end = Date(timeIntervalSince1970: window.end)
+                HStack {
+                    Text(end.addingTimeInterval(-OrbitPlan.period), style: .time)
+                    ProgressView(value: min(1, max(0, 1 - (window.end - now) / OrbitPlan.period))).tint(color)
+                    Text(window.confirmed ? "确认" : "估算").foregroundStyle(color)
+                    Text((Calendar.current.isDate(end, inSameDayAs: date) ? "" : "明日 ") +
+                        end.formatted(date: .omitted, time: .shortened))
+                }.font(.callout)
+            }
+            Text("五小时剩余  \(remaining(slot.fiveUsed))     ·     七天剩余  \(remaining(slot.weekUsed))")
+                .foregroundStyle(.secondary).font(.callout)
+        }.padding(.trailing, 8)
     }
 }
