@@ -12,6 +12,28 @@ import AppKit
         defer { defaults.removePersistentDomain(forName: suite) }
         let path = CommandLine.arguments[1] + "/" + suite + ".sqlite"
         let fixture = Model(defaults: defaults, timelinePath: path + ".pulse")
+        do {
+            let ranchSuite = suite + ".pets"
+            let defaults = UserDefaults(suiteName: ranchSuite)!
+            defer { defaults.removePersistentDomain(forName: ranchSuite) }
+            let fixture = Model(defaults: defaults, timelinePath: path + ".herd")
+            precondition(fixture.ranch)
+            precondition(Set(RanchArt.animals.map(\.rows)).count == 16)
+            precondition(Set(RanchArt.badges).count == 8)
+            let herd = (0..<128).map { Account(id: "pet-\($0)", label: "Pet", plan: "", off: false, models: ["A"]) }
+            fixture.update(herd)
+            let slots = fixture.petSlots
+            precondition(Set(slots.values) == Set(0..<128))
+            fixture.ranch = false
+            let reopenedRanch = Model(defaults: defaults, timelinePath: path + ".ranch")
+            precondition(!reopenedRanch.ranch)
+            reopenedRanch.update(herd.reversed())
+            precondition(reopenedRanch.petSlots == slots)
+            reopenedRanch.update(Array(herd.dropFirst()))
+            precondition(reopenedRanch.petSlots[herd[1].id] == 1)
+            reopenedRanch.update(herd)
+            precondition(reopenedRanch.petSlots == slots)
+        }
         let midnight = Calendar.current.startOfDay(for: Date())
         func record(_ id: String, _ kind: String, _ offset: Double, _ target: String = "A", _ reason: String? = nil) {
             fixture.logCheck(Event(kind: kind, reason: reason), id: id, target: target,
@@ -47,6 +69,7 @@ import AppKit
         precondition(fixture.pulseInbox.alerts.isEmpty)
         print("Pulse aggregation, deduplication, expiry, midnight, model isolation and recovery OK")
         let m = Model(defaults: defaults, timelinePath: path)
+        m.ranch = false // List interactions precede the ranch snapshot.
         precondition(!m.dotLoading)
         let panel = CuePanel(contentRect: .zero, styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
         panel.becomesKeyOnlyIfNeeded = true
@@ -134,6 +157,7 @@ import AppKit
             let faceDefaults = UserDefaults(suiteName: faceSuite)!
             defer { faceDefaults.removePersistentDomain(forName: faceSuite) }
             let face = Model(defaults: faceDefaults, timelinePath: path + ".face")
+            face.ranch = false // Exercise list row hit targets.
             let names = ["Vega", "Altair", "Sirius", "Deneb", "Orion", "Atlas"]
             let ids = ["02f5", "3dbf", "521a", "14f1", "18b8", "2ef2"]
             face.update(names.indices.map { i in
@@ -501,6 +525,10 @@ import AppKit
         m.masked = true
         precondition(!m.reportCard()!.lines.joined().contains(m.accounts[0].label))
         m.masked = false
+        precondition(!CuePanel.dismissesOnOutsideClick(compact: true, pinned: false))
+        precondition(!CuePanel.dismissesOnOutsideClick(compact: true, pinned: true))
+        precondition(!CuePanel.dismissesOnOutsideClick(compact: false, pinned: true))
+        precondition(CuePanel.dismissesOnOutsideClick(compact: false, pinned: false))
         try await snapshot("compact",compact:true)
         m.refresh()
         try await waitForJob()

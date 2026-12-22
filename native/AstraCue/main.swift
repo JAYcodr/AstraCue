@@ -247,7 +247,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.title = "AstraCue"
         panel.delegate = self
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown,.rightMouseDown]) { [weak self] _ in
-            guard let self, self.panel.isVisible, !self.model.pinned else { return }
+            // Screenshot selection and clicks in other apps belong outside the mini HUD.
+            guard let self, self.panel.isVisible,
+                  CuePanel.dismissesOnOutsideClick(compact: self.compact, pinned: self.model.pinned) else { return }
             self.hide()
         }
         model.orbitOn = orbit.enabled

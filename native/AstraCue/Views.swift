@@ -2,6 +2,10 @@ import SwiftUI
 import AppKit
 
 final class CuePanel: NSPanel {
+    static func dismissesOnOutsideClick(compact: Bool, pinned: Bool) -> Bool {
+        !compact && !pinned
+    }
+
     var dismiss: (() -> Void)?
     override var canBecomeKey: Bool { true }
 
@@ -1863,25 +1867,47 @@ private struct Mini: View {
     let open,hide: () -> Void
     @State private var hover = false
     var body: some View {
-        HStack {
-            Scope(channels:m.count("progress"),pulse:m.pulse).frame(width:46,height:30)
-            VStack(alignment:.leading) {
-                Text(m.error ?? (m.testing ? "运行中 · \(m.count("progress"))" : m.target)).lineLimit(1)
-                HStack(spacing:4) {
-                    Circle().fill(orange).frame(width:5,height:5)
-                    SummaryBar(mini:true).allowsHitTesting(false)
-                    if !hover && !m.batch.isEmpty {
-                        Text("\(m.completed)/\(m.batch.count)").monospacedDigit().foregroundStyle(muted)
-                    }
+        let rows = m.accounts.filter { m.batch.isEmpty ? m.selected.contains($0.id) : m.batch.contains($0.id) }
+        let pet = m.activeAccount ?? rows.first ?? m.accounts.first
+        let slot = pet.flatMap { m.petSlots[$0.id] } ?? 0
+        let state = pet.map { PetState($0.off, m.lastResult($0.id), risk: m.orbitRisks[$0.id]) } ?? .idle
+        HStack(spacing: 10) {
+            PetSprite(slot: slot, state: state, feeding: pet != nil && m.feeding == pet?.id,
+                      motion: m.panelMotion, selected: false, seed: slot % 32)
+                .frame(width: 62, height: 48)
+                .background(Dial.raised, in: Dial.key)
+                .allowsHitTesting(false)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(m.error ?? m.target)
+                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .foregroundStyle(m.error == nil ? .white : Face.bad)
+                    .lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 7) {
+                    Text(m.batch.isEmpty ? "已选 \(rows.count)" : (m.testing ? "检测 " : "进度 ") + "\(m.completed)/\(m.batch.count)")
+                        .font(.system(size: 10, weight: .bold)).monospacedDigit()
+                        .foregroundStyle(m.testing ? Face.orange : muted).fixedSize()
+                    if !hover { SummaryBar(mini: true).allowsHitTesting(false) }
                 }
-            }.font(.caption).contentShape(Rectangle()).onTapGesture(perform:open)
-            if hover {
-                if m.imported { ActionBar(compact:true).frame(width:158) }
-                Button(action:hide) { Pixel(.close) }.accessibilityLabel("收起到菜单栏").hoverHelp("收起到菜单栏", "隐藏快览小窗，后台任务继续运行。")
             }
-            Button(action:open) { Image(systemName:"arrow.down.right.and.arrow.up.left").padding(8).background(Dial.raised,in:Dial.key) }.keyboardShortcut("1").hoverHelp("展开账号面板", "返回完整面板，查看账号列表与检测详情。也可按 ⌘1。")
-        }.padding(.horizontal,18).frame(width:hover ? 422 : 300,height:66)
-        .background(FacePlate()).clipShape(Cut()).onHover { value in withAnimation(Dial.settle) { hover = value } }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle()).onTapGesture(perform: open)
+            if hover {
+                if m.imported { ActionBar(compact: true).frame(width: 158) }
+                Button(action: hide) { Pixel(.close).frame(width: 22, height: 34) }
+                    .accessibilityLabel("收起到菜单栏").hoverHelp("收起到菜单栏", "隐藏快览小窗，后台任务继续运行。")
+            }
+            Button(action: open) {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 14, weight: .bold)).foregroundStyle(.black)
+                    .frame(width: 36, height: 36).background(Face.orange, in: Dial.key)
+            }.keyboardShortcut("1").accessibilityLabel("展开账号面板")
+                .hoverHelp("展开账号面板", "返回完整面板，查看账号列表与检测详情。也可按 ⌘1。")
+        }
+        .padding(.horizontal, 12).frame(width: hover ? 422 : 336, height: 68)
+        .background(FacePlate()).clipShape(Cut())
+        .onHover { value in
+            withAnimation(m.panelMotion ? Dial.settle : nil) { hover = value }
+        }
     }
 }
 

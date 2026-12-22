@@ -89,7 +89,7 @@ struct Ranch: View {
                             Spacer(minLength: 1)
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? (ribbonInk ?? Face.orange) : Face.dim)
                         }
-                        PetSprite(state: state, feeding: feeding, motion: m.panelMotion, selected: selected, seed: a.id.utf8.reduce(0) { ($0 * 31 + Int($1)) % 32 })
+                        PetSprite(slot: m.petSlots[a.id] ?? 0, state: state, feeding: feeding, motion: m.panelMotion, selected: selected, seed: a.id.utf8.reduce(0) { ($0 * 31 + Int($1)) % 32 })
                         Text(feeding ? "★ 预热中" : state.rawValue).foregroundStyle(feeding ? Face.wait : state.tint)
                         HStack(spacing: 2) {
                             ForEach(0..<10, id: \.self) { i in
@@ -128,19 +128,34 @@ enum PetState: String {
         default: Face.dim
         }
     }
-    var pixels: [Int] {
-        switch self {
-        case .alien: [257,130,124,254,341,511,186,124,130]
-        case .asleep: [0,0,0,68,254,511,307,254,0]
-        case .tired: [16,8,16,0,0,124,511,307,511]
-        case .sick: [0,16,56,16,0,254,341,511,198]
-        case .fit: [68,40,124,254,341,511,215,124,198]
-        case .idle: [16,16,124,254,443,511,238,124,68]
-        }
-    }
+}
+
+enum RanchArt {
+    // Nine bits per row, least significant bit on the left. Keep slot order stable.
+    static let animals: [(name: String, rows: [Int])] = [
+        ("狸花猫", [130,198,238,254,186,511,495,124,198]),
+        ("垂耳犬", [0,124,254,511,443,511,341,56,108]),
+        ("长耳兔", [68,238,238,254,186,254,108,124,198]),
+        ("青蛙", [0,198,495,443,511,511,131,254,387]),
+        ("企鹅", [56,124,254,146,186,511,325,68,198]),
+        ("赤狐", [257,387,455,495,443,254,124,40,16]),
+        ("章鱼", [56,124,254,254,186,254,511,341,273]),
+        ("小熊", [198,495,511,254,186,198,238,124,68]),
+        ("螃蟹", [0,325,455,68,511,254,387,254,325]),
+        ("猫头鹰", [257,387,511,273,443,495,254,84,108]),
+        ("小鸡", [48,24,124,254,186,254,496,124,40]),
+        ("梅花鹿", [325,455,130,511,254,186,124,40,56]),
+        ("蝴蝶", [68,387,471,511,238,124,238,198,130]),
+        ("河豚", [0,40,60,382,503,510,318,60,40]),
+        ("乌龟", [0,0,120,180,495,509,510,132,198]),
+        ("鲸鱼", [42,16,0,270,447,507,254,124,0])
+    ]
+    static let badges = [[Int](), [4,14,31,14,4], [17,21,31,31], [14,17,17,17,14],
+                         [4,21,14,21,4], [10,31,31,14,4], [28,14,31,14,7], [4,14,21,4,4]]
 }
 
 struct PetSprite: View {
+    let slot: Int
     let state: PetState
     let feeding, motion: Bool
     let selected: Bool
@@ -157,39 +172,37 @@ struct PetSprite: View {
             let ink = state.tint
             let accent = ribbon ?? Face.orange
             Canvas { ctx, _ in
-                func stamp(_ rows: [Int], _ left: Int, _ top: Int, _ color: Color, pitch: Int = 2) {
+                func stamp(_ rows: [Int], _ left: Int, _ top: Int, _ color: Color, pitch: Int = 2, scale: CGFloat = 1) {
                     for (y, row) in rows.enumerated() {
                         for x in 0..<9 where row & (1 << x) != 0 {
-                            let rect = CGRect(x: left+x*pitch, y: top+y*pitch, width: pitch == 4 ? 3 : pitch, height: pitch == 4 ? 3 : pitch)
+                            let rect = CGRect(x: left+x*pitch, y: top+Int((CGFloat(y*pitch)*scale).rounded()), width: pitch == 4 ? 3 : pitch, height: pitch == 4 && scale < 1 ? 2 : (pitch == 4 ? 3 : pitch))
                             ctx.fill(Path(rect), with: .color(color))
                         }
                     }
                 }
-                var rows = state.pixels
+                let animal = RanchArt.animals[slot % RanchArt.animals.count]
+                let badge = RanchArt.badges[(slot / RanchArt.animals.count) % RanchArt.badges.count]
+                stamp(badge, 3, 5, ink)
                 var x = 17, y = 5
                 switch state {
                 case .fit:
                     y -= [0,0,0,0,0,4,2,0][phase]
-                    if phase == 5 { rows[8] = 387; rows[0] = 130 }
                 case .idle:
-                    if phase >= 4 { rows[0] = phase < 6 ? 8 : 32 }
-                    if beat == 11 || beat == 25 { rows[4] = 511 }
+                    if phase >= 4 { y += 1 }
                 case .alien:
-                    if phase == 2 || phase == 4 { rows[0] = 130; rows[1] = 68 }
+                    stamp([4,14,21,17,31], 55, 6, ink)
                     if phase == 3 { x += 2 }
                 case .asleep:
-                    if phase >= 4 { rows[3] = 0; rows[4] = 124 }
-                    stamp([7,4,2,1,7], 51+phase, 15-phase*2, ink.opacity(1-Double(phase)/9))
+                    stamp([7,4,2,1,7], 55+phase, 15-phase*2, ink.opacity(1-Double(phase)/9))
                 case .tired:
-                    if motion {
-                        rows.replaceSubrange(0...2, with: [0,0,0])
-                        stamp([14,31,21,31,31,21], 29+Int(3*sin(Double(phase))), 10-phase, ink.opacity(1-Double(phase)/9))
-                    }
+                    stamp([14,31,21,31,31,21], 56+Int(3*sin(Double(phase))), 10-phase, ink.opacity(1-Double(phase)/9))
                 case .sick:
                     if phase == 3 || phase == 5 { x -= 2 }
-                    if phase >= 2 && phase <= 5 { stamp([2,7,7,2], 55, 5+3*phase, Face.wait) }
+                    stamp([2,7,2], 57, 5+phase, Face.wait)
                 }
-                stamp(rows, x, y, ink, pitch: 4)
+                let resting = state == .asleep || state == .tired
+                let height: CGFloat = resting ? (phase >= 4 ? 0.72 : 0.66) : 1
+                stamp(animal.rows, x, y + Int(35 * (1-height)), ink, pitch: 4, scale: height)
                 if feeding {
                     let step = Int(time*10) % 10
                     stamp([4,4,31,4,4], 53-step, 2+step*2, Face.wait)
@@ -200,6 +213,7 @@ struct PetSprite: View {
             }
         }.frame(width: 70, height: 42)
         .contentShape(Rectangle())
+        .accessibilityLabel(Text(RanchArt.animals[slot % RanchArt.animals.count].name))
         .onHover { hovered = $0 }
         .onChange(of: selected) { _, on in
             if on && motion && state != .asleep { hops += 1 }

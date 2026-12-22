@@ -338,7 +338,8 @@ final class Model: ObservableObject {
         aliases = defaults.dictionary(forKey: "aliases") as? [String:Int] ?? [:]
         favorites = Set(defaults.stringArray(forKey: "favorites") ?? [])
         self.defaults = defaults
-        ranch = defaults.bool(forKey: "ranch")
+        ranch = defaults.object(forKey: "ranch") as? Bool ?? true
+        petSlots = defaults.dictionary(forKey: "ranch.slots") as? [String:Int] ?? [:]
         matrixMotion = defaults.object(forKey: "matrix.motion") as? Bool ?? true
         manualIDs = defaults.stringArray(forKey: "matrix.order") ?? []
         target = defaults.string(forKey: "selectedModel") ?? Self.initialModel
@@ -571,7 +572,25 @@ final class Model: ObservableObject {
         selected = Set(available.filter { off == nil || $0.off == off }.map(\.id))
     }
 
+    private(set) var petSlots: [String:Int]
+
     func update(_ rows: [Account]) {
+        // Keep existing animals and reuse vacant slots after account removal.
+        if !rows.isEmpty {
+            let ids = Set(rows.map(\.id))
+            var slots = petSlots.filter { ids.contains($0.key) }
+            let occupied = Set(slots.values)
+            var next = 0
+            for row in rows where slots[row.id] == nil {
+                while occupied.contains(next) { next += 1 }
+                slots[row.id] = next
+                next += 1
+            }
+            if slots != petSlots {
+                petSlots = slots
+                defaults.set(slots, forKey: "ranch.slots")
+            }
+        }
         let previous = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
         for row in rows { _ = alias(row.id) }
         accounts = rows
