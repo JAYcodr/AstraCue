@@ -282,6 +282,10 @@ dispatch:
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "radio" {
+		runRadio()
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "observatory" {
 		os.Exit(observe(os.Args[2:]))
 	}

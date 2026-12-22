@@ -110,6 +110,7 @@ struct CuePopup: NSViewRepresentable {
 
 // The instrument face belongs to the detection page only.
 private struct FaceHeader: View {
+    @Environment(\.ribbonInk) private var ribbonInk
     @EnvironmentObject var m: Model
     var hide: () -> Void
     var celebrate: () -> Void
@@ -117,13 +118,14 @@ private struct FaceHeader: View {
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
             icon.frame(width: 28, height: 32).contentShape(Rectangle())
-                .foregroundStyle(active ? Face.orange : Face.dim)
+                .foregroundStyle(active ? (ribbonInk ?? Face.orange) : Face.dim)
         }.accessibilityLabel(title).hoverHelp(title, detail)
     }
     var body: some View {
         HStack(spacing: 0) {
             MatrixText(word: "ASTRACUE", pitch: 2.4).contentShape(Rectangle()).onTapGesture(count: 5, perform: celebrate)
             Spacer()
+            RibbonKnob()
             tool(Pixel(m.masked ? .hidden : .eye), m.masked ? "显示账号" : "隐藏账号", "隐藏账号名称、ID 和备注。", active: m.masked) { m.masked.toggle() }
             tool(Group { if m.matrixMotion { MatrixMark(icon: .pulse) } else { Pixel(.pause) } }, "点阵动效", "切换点亮和扫描，跟随系统减少动态效果设置。") { m.matrixMotion.toggle() }
             tool(Pixel(.pin), m.pinned ? "取消固定" : "固定面板", "固定后，点击其他应用也会保留这个小窗。", active: m.pinned) { m.pinned.toggle() }
@@ -136,7 +138,7 @@ private struct FaceHeader: View {
                         .frame(height: 32).overlay(alignment: .bottom) {
                             if active {
                                 HStack(spacing: 4) {
-                                    ForEach(0..<4, id: \.self) { _ in Circle().fill(Face.orange).frame(width: 4, height: 4) }
+                                    ForEach(0..<4, id: \.self) { _ in Circle().fill((ribbonInk ?? Face.orange)).frame(width: 4, height: 4) }
                                 }
                             }
                         }.padding(.horizontal, 8).contentShape(Rectangle())
@@ -224,6 +226,7 @@ struct MatrixText: View {
 }
 
 struct MatrixWord: View {
+    @Environment(\.ribbonInk) private var ribbonInk
     let motion: Bool
     let target: String
     @State private var flip: Flip?
@@ -278,7 +281,7 @@ struct MatrixWord: View {
                                 }
                             }
                         }
-                        ctx.fill(dots, with: .color(Face.orange.opacity(noise ? 0.64 : 1)))
+                        ctx.fill(dots, with: .color((ribbonInk ?? Face.orange).opacity(noise ? 0.64 : 1)))
                     }
                 }.frame(width: 320, height: 64)
                     .onChange(of: word) { old, _ in
@@ -294,12 +297,13 @@ struct MatrixWord: View {
                     .lineLimit(2).minimumScaleFactor(0.45).truncationMode(.middle)
             }
         }
-        .foregroundStyle(Face.orange).frame(width: 320, height: 56, alignment: .leading)
+        .foregroundStyle((ribbonInk ?? Face.orange)).frame(width: 320, height: 56, alignment: .leading)
         .accessibilityLabel(target)
     }
 }
 
 private struct MatrixPrint: View {
+    @Environment(\.ribbonInk) private var ribbonInk
     let scanning: Bool
     let testing: Bool
     let folded: Bool
@@ -377,7 +381,7 @@ private struct MatrixPrint: View {
                         }
                     }
                     c.fill(dark, with: .color(Color(white: 0.13)))
-                    c.fill(lit, with: .color(Face.orange))
+                    c.fill(lit, with: .color((ribbonInk ?? Face.orange)))
                     c.fill(trail, with: .color(.yellow.opacity(0.14)))
                     let glow = burst ? (success ? Face.good : Face.bad) : Color.yellow.opacity(scanning ? 0.45 : 0.13)
                     c.fill(halo, with: .color(glow))
@@ -388,7 +392,7 @@ private struct MatrixPrint: View {
             .opacity(folded ? 0 : 1)
             HStack(spacing: 3) {
                 ForEach(0..<17, id: \.self) { i in
-                    Circle().fill(Double(i)/17 < progress ? Face.good : Face.orange.opacity(0.58))
+                    Circle().fill(Double(i)/17 < progress ? Face.good : (ribbonInk ?? Face.orange).opacity(0.58))
                         .frame(width: 5, height: 5)
                 }
             }.opacity(folded ? 1 : 0)
@@ -780,6 +784,9 @@ private struct AccountRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: Face.rowHeight).contentShape(Rectangle())
             }.buttonStyle(.plain).help((m.masked ? name : account.label) + " · " + subtitle)
+            if hasDetail && m.supports(account) {
+                PrintAccountButton(account: account)
+            }
             Button { m.countdown.toggle() } label: {
                 MatrixQuota(disabled: account.off, quota: account.off ? nil : m.quotas[account.id], date: date)
                     .frame(height: Face.rowHeight).contentShape(Rectangle())
@@ -843,12 +850,16 @@ private struct AccountRow: View {
                     Button("复制账号名") { m.copy(account.label) }
                     Button("复制账号 ID") { m.copy(account.id) }
                 }
+                if hasDetail && m.supports(account) {
+                    Button("打印匿名小票…") { m.previewReceipt(.account(account.id)) }
+                }
                 Button("复制该行结果") { m.copy(m.rowText(account)) }.disabled(result == nil)
             }
     }
 }
 
 private struct Accounts: View {
+    @Environment(\.ribbonInk) private var ribbonInk
     @EnvironmentObject var m: Model
     @State private var centers: [String: CGFloat] = [:]
     @GestureState private var dragging: String?
@@ -889,7 +900,7 @@ private struct Accounts: View {
     private func chip(_ title: String, active: Bool, help: String? = nil, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(Face.label).foregroundStyle(active ? Face.orange : Face.dim)
+                .font(Face.label).foregroundStyle(active ? (ribbonInk ?? Face.orange) : Face.dim)
                 .padding(.horizontal, 4).frame(height: 28).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -911,6 +922,7 @@ private struct Accounts: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
+                chip(m.ranch ? "列表" : "牧场", active: m.ranch) { m.ranch.toggle() }
                 Text(m.manualIDs.isEmpty ? "5h 刷新 ↑" : "手动排序").foregroundStyle(Face.dim).font(Face.label).frame(height: 28).overlay {
                     CuePopup(titles: ["按 5h 刷新时间", "手动排序"], selected: m.manualIDs.isEmpty ? 0 : 1) { n in
                         let ids = m.displayAccounts(at: Date()).filter { !$0.off }.map(\.id)
@@ -937,6 +949,9 @@ private struct Accounts: View {
             ScrollView(.vertical, showsIndicators: false) {
                 TimelineView(.everyMinute) { tick in
                     let ordered = m.displayAccounts(at: tick.date)
+                    if m.ranch {
+                        Ranch(accounts: ordered)
+                    } else {
                     let target = dragging.flatMap { id in dragValue.flatMap { destination(id, drag: $0) } }
                     LazyVStack(spacing: 4) {
                         ForEach(ordered) { a in
@@ -963,6 +978,7 @@ private struct Accounts: View {
                         }
                     }.frame(maxWidth: .infinity).coordinateSpace(name: "matrixList")
                     .onPreferenceChange(RowCenters.self) { centers = $0 }
+                    }
                 }
             }.onChange(of: m.locate) { _, id in
                 if let id { withAnimation(Dial.settle) { proxy.scrollTo(id,anchor: .top) }; m.locate = nil }
@@ -973,6 +989,8 @@ private struct Accounts: View {
 }
 
 private struct FaceActions: View {
+    var round: Bool
+    @Environment(\.ribbonInk) private var ribbonInk
     @EnvironmentObject var m: Model
     var body: some View {
         HStack(spacing: 8) {
@@ -981,7 +999,7 @@ private struct FaceActions: View {
                     Pixel(.refresh).frame(width: 48, height: Face.keyHeight).background(Face.key, in: Cut())
                 }.accessibilityLabel("刷新账号").hoverHelp("刷新账号", "重新读取 Magpie 的账号、开关和模型列表，不发送检测题。").disabled(m.busy)
                 Button { m.smart.toggle() } label: {
-                    Text(m.smart ? "智能" : "手动").foregroundStyle(m.smart ? Face.orange : .white)
+                    Text(m.smart ? "智能" : "手动").foregroundStyle(m.smart ? (ribbonInk ?? Face.orange) : .white)
                         .frame(width: 52, height: Face.keyHeight).background(Face.key, in: Cut())
                 }.disabled(m.busy).hoverHelp("切换检测范围", "手动模式按勾选发送。智能跳过停用、6 小时内手动匹配和 5 分钟内过载的账号。预计次数不含重试。")
                 VStack(spacing: 4) {
@@ -993,6 +1011,14 @@ private struct FaceActions: View {
                         m.concurrency = $0 + 1
                     }
                 }.disabled(m.busy).hoverHelp("账号并发数", "最多同时检测 \(m.concurrency) 个账号。每个账号仍依次完成三道题。")
+                Button { m.previewReceipt(round ? .round : .recent) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "receipt")
+                        Text("赛博验身")
+                    }.font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
+                        .frame(width: 102,height: Face.keyHeight).background(.white,in:Cut())
+                }.disabled(!m.hasResults).opacity(m.hasResults ? 1 : 0.4)
+                    .hoverHelp("赛博验身", "检测完成后，预览、复制或保存匿名小票。可切换到单个账号。")
                 TimelineView(.periodic(from: .now, by: 10)) { tick in
                     let plan = m.plan(at: tick.date)
                     let count = plan.count
@@ -1004,7 +1030,7 @@ private struct FaceActions: View {
                                 m.busy ? "正在刷新…" :
                                 m.actionTitle(plan))
                         }.foregroundStyle(.black).frame(maxWidth: .infinity).frame(height: Face.keyHeight)
-                        .background(Face.orange).overlay(alignment: .bottomLeading) {
+                        .background((ribbonInk ?? Face.orange)).overlay(alignment: .bottomLeading) {
                             if m.testing {
                                 GeometryReader { geo in
                                     Color.black.opacity(0.5).frame(width: geo.size.width * m.progressFraction)
@@ -1242,6 +1268,7 @@ private struct DotView: View {
                     .foregroundStyle(graphite).background(Dial.accent, in: Dial.key)
                 }
                 if !m.dotResults.isEmpty {
+                    Button { m.exportTicket() } label: { Image(systemName: "receipt").frame(width: 32, height: 44) }.help("复制匿名验身小票")
                     Button { m.exportCard() } label: { Pixel(.photo).frame(width:44,height:44).background(Dial.raised,in:Dial.key) }.accessibilityLabel("复制结果图片").help("复制结果图片")
                     Button { m.copyDotReport() } label: {
                         Pixel(m.dotReportCopied ? .tick : .copy)
@@ -1317,6 +1344,8 @@ private struct DotRow: View {
 }
 
 struct PanelContent: View {
+    @AppStorage("ribbon") private var position = 0
+    @State private var shift = false
     @State private var latest = false
     @State private var showSkipped = false
     @State private var party: Date?
@@ -1374,6 +1403,8 @@ struct PanelContent: View {
                     .help("切换复制范围 · 本轮已完成 / 当前模型各账号最近结果")
                 Button { m.copySummary(round: round) } label: { copyIcon(.copy, m.copied) }
                     .accessibilityLabel("复制已测结果").hoverHelp("复制已测结果", round ? "仅复制本轮已完成账号。" : "复制当前模型各账号最近结果。")
+                Button { m.exportTicket(round: round) } label: { Image(systemName: "receipt").frame(width: 25, height: 28) }
+                    .accessibilityLabel("复制匿名验身小票").help("复制匿名验身小票 · 随机判词")
                 Button { m.exportCard(round: round) } label: { copyIcon(.photo, m.imageCopied) }
                     .accessibilityLabel("复制结果图片").hoverHelp("复制结果图片", round ? "生成本轮已完成账号的图片。" : "生成当前模型各账号最近结果图片。")
             }
@@ -1397,7 +1428,7 @@ struct PanelContent: View {
             VStack(spacing: 8) {
                 Summary { statusBanner }
                 if m.imported { Accounts() } else { ImportView().dashboardCard() }
-                FaceActions()
+                FaceActions(round: m.completed > 0 && !latest)
             }
         }
     }
@@ -1436,9 +1467,24 @@ struct PanelContent: View {
                             if !Task.isCancelled { self.party = nil }
                         }
                     }
+                }
+                .allowsHitTesting(m.ticketPreview == nil)
+                .accessibilityHidden(m.ticketPreview != nil)
+                .overlay {
+                    if let receipt = m.ticketPreview {
+                        ReceiptDesk(receipt: receipt).id(receipt.id)
+                    }
                 }.clipShape(Cut())
             }
-        }.onAppear { m.prepareDot() }
+        }
+        .environment(\.ribbonInk, position == 0 ? nil : Ribbon(rawValue: position)?.ink)
+        .brightness(shift ? 0.13 : 0).offset(x: shift ? 2 : 0)
+        .onChange(of: position) { shift = m.matrixMotion && !Theme.reduceMotion }
+        .task(id: position) {
+            try? await Task.sleep(for: .milliseconds(85))
+            if !Task.isCancelled { shift = false }
+        }
+        .onAppear { m.prepareDot() }
         .onChange(of: m.testing) { if m.testing { latest = false } }
         .onChange(of: m.target) { latest = false }
         .onChange(of: m.matrixMotion) { if !m.matrixMotion { party = nil } }
@@ -1589,6 +1635,7 @@ struct FingerprintBarcode {
 }
 
 struct FingerprintBarcodeView: View {
+    @Environment(\.ribbonInk) private var ribbonInk
     let values:[Double]
     var tint:Color = .white
     var rise = 1.0
@@ -1617,7 +1664,7 @@ struct FingerprintBarcodeView: View {
                 let spring = progress == 1 ? 1 : 1 - exp(-5*progress)*cos(progress*8)
                 let h = min(size.height, size.height*(0.14+0.86*f)*spring)
                 let bar = CGRect(x:Double(i)*step,y:(size.height-h)/2,width:step*0.71,height:h)
-                ctx.fill(Path(bar),with:.color(tint.opacity(0.18+0.82*f)))
+                ctx.fill(Path(bar),with:.color((ribbonInk ?? tint).opacity(0.18+0.82*f)))
             }
         }
     }
@@ -1660,6 +1707,7 @@ private struct Spectrum: View {
 }
 
 private struct Lab: View {
+    @Environment(\.ribbonInk) private var ribbonInk
     @EnvironmentObject var m: Model
     @State private var query = ""
     @State private var selection = "gpt-6.3-astra"
@@ -1670,16 +1718,29 @@ private struct Lab: View {
     var body: some View {
         VStack(spacing:10) {
             HStack {
-                MatrixText(word: "LAB", pitch: 4).foregroundStyle(orange)
+                MatrixText(word: "LAB", pitch: 4).foregroundStyle(ribbonInk ?? orange)
                 Text("实验室").font(.headline)
                 Spacer()
-                Rail(left:"指纹图鉴",right:"数字实验",second:Binding(get:{m.lab == 2},set:{m.lab = $0 ? 2 : 1}))
+                ForEach(1...4, id: \.self) { n in
+                    Button(["指纹图鉴","数字实验","今日签","调酒台"][n-1]) { m.lab = n }
+                        .font(.system(size: 12)).foregroundStyle(m.lab == n ? (ribbonInk ?? Face.orange) : Face.dim)
+                        .padding(.horizontal, 4)
+                }
                 Button { m.lab = 0 } label: { Pixel(.close).padding(8).background(Dial.raised,in:Dial.key) }
                     .accessibilityLabel("关闭实验室")
             }.padding(.horizontal, 16).padding(.vertical, 12).tile(0)
             VStack(alignment:.leading,spacing:12) {
                 if let bank = m.scorer {
-                    if m.lab == 1 { museum(bank) } else { human(bank) }
+                    switch m.lab {
+                    case 1: museum(bank)
+                    case 2: human(bank)
+                    case 3: Fortune(bank: bank)
+                    default:
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 8) { MixingDesk(bank: bank) }
+                                .padding(.vertical, 2)
+                        }
+                    }
                 } else {
                     Text(m.dotError ?? "正在加载指纹库…")
                     Button("重试") { m.prepareDot() }
@@ -1692,7 +1753,7 @@ private struct Lab: View {
         let ids = bank.profiles.keys.sorted().filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
         HStack {
             TextField("搜索 \(bank.profiles.count) 个模型",text:$query).textFieldStyle(.plain).focused($inputFocused)
-            MatrixText(word: String(format:"%02d/%02d",ids.count,bank.profiles.count), pitch: 1.7).foregroundStyle(orange)
+            MatrixText(word: String(format:"%02d/%02d",ids.count,bank.profiles.count), pitch: 1.7).foregroundStyle(ribbonInk ?? orange)
         }.padding(10).background(Dial.raised,in:Dial.key)
         ScrollView {
             LazyVStack(spacing:2) {
@@ -1713,10 +1774,17 @@ private struct Lab: View {
             let near = bank.relatives(selection)
             if let other = rival.isEmpty ? near.first?.0 : rival, let q = bank.profiles[other] {
                 Spectrum("PK   /   " + other,q)
+                HStack {
+                    Button("▶ 播放声纹") { Sonar.shared.audition([p]) }
+                    Button("▶ PK 声纹") { Sonar.shared.audition([q]) }
+                    Button("双轨混音") { Sonar.shared.audition([p,q]) }
+                    Spacer()
+                    Text("峰值前五 · 五声音阶").foregroundStyle(Face.dim)
+                }.buttonStyle(FaceButton())
             }
             HStack {
                 Text("幸运数字").foregroundStyle(muted)
-                Text(DotScorer.favorites(p).map(String.init).joined(separator:"  ")).font(Dial.numeral(11)).foregroundStyle(orange)
+                Text(DotScorer.favorites(p).map(String.init).joined(separator:"  ")).font(Dial.numeral(11)).foregroundStyle(ribbonInk ?? orange)
                 Spacer()
                 Text("最冷 \((p.indices.min { p[$0] < p[$1] } ?? 0)+1)")
             }
@@ -1726,7 +1794,7 @@ private struct Lab: View {
                     HStack {
                         Text(name).lineLimit(1)
                         Spacer()
-                        MatrixText(word: String(format:"%.4f",value), pitch: 1.6).foregroundStyle(orange)
+                        MatrixText(word: String(format:"%.4f",value), pitch: 1.6).foregroundStyle(ribbonInk ?? orange)
                         Image(systemName:"chevron.right")
                     }.padding(8).background(Dial.raised,in:Dial.key)
                 }
@@ -1739,7 +1807,7 @@ private struct Lab: View {
         HStack {
             Text("数字偏好对比").font(.headline)
             Spacer()
-            MatrixText(word: "\(sample.numbers.count)/40", pitch: 2.2).foregroundStyle(orange)
+            MatrixText(word: "\(sample.numbers.count)/40", pitch: 2.2).foregroundStyle(ribbonInk ?? orange)
         }
         Text("直觉输入 20–40 个 1–355 整数，空格分隔。仅供娱乐。").font(.caption).foregroundStyle(muted)
         HStack(spacing:15) {
@@ -1774,7 +1842,7 @@ private struct Lab: View {
                         Text(verbatim: best.model).lineLimit(1)
                     }
                 } else { Text("实时预览 · 再输入 \(20-sample.numbers.count) 个") }
-            }.frame(height: 18).fontWeight(.bold).foregroundStyle(orange)
+            }.frame(height: 18).fontWeight(.bold).foregroundStyle(ribbonInk ?? orange)
             ForEach(sample.lines,id:\.self) { line in Text(line).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).opacity(reel == nil ? 1 : 0) }
         } else { Text("点击橙色脉冲键，或输入你的第一个数字。").foregroundStyle(muted) }
         Spacer(minLength:0)
@@ -1797,7 +1865,12 @@ private struct Lab: View {
     }
 }
 
+struct TicketRow {
+    let name, status, model: String
+}
+
 struct ReportCard: View {
+    var ticketRows: [TicketRow]? = nil
     let title:String
     let lines:[String]
     let values:[Double]
@@ -1838,32 +1911,45 @@ struct ReportCard: View {
 }
 
 extension Model {
-    func reportCard(round: Bool = false) -> ReportCard? {
+    func reportCard(round: Bool = false, anonymous: Bool = false, accountID: String? = nil) -> ReportCard? {
         guard let scorer else { return nil }
         if lab == 2 {
             let s = HumanSample(human,bank:scorer)
             guard s.ready else { return nil }
             return ReportCard(title:"数字实验 · 仅供娱乐",lines:s.lines,values:s.histogram,stamp:"HUMAN")
         }
-        let finished = reportRows(round: round)
+        let finished = reportRows(round: round).filter { accountID == nil || $0.id == accountID }
         let kinds = showDot ? dotResults.map(\.statusKind) : finished.compactMap { lastResult($0.id)?.kind }
         guard !kinds.isEmpty else { return nil }
         let stamp = kinds.contains("mismatch") ? "MISMATCH" : kinds.allSatisfy { $0 == "match" } ? "VERIFIED" : "REVIEW"
         if showDot {
-            let lines = dotResults.enumerated().map { i,r in
-                (masked ? "样本 \(i+1)" : r.id) + " · " + r.label + " / " + (r.topCandidates.first?.model ?? "—")
+            let rows = dotResults.enumerated().map { i,r in
+                TicketRow(name: anonymous || masked ? "样本 \(i+1)" : r.id, status: r.label, model: r.topCandidates.first?.model ?? "—")
             }
-            return ReportCard(title:gptOnly ? "Dot   /   GPT" : "Dot   /   全库",lines:lines,values:dotResults.first { !$0.observed.isEmpty }?.observed ?? [],stamp:stamp)
+            let lines = rows.map { $0.name + " · " + $0.status + " / " + $0.model }
+            return ReportCard(ticketRows:rows,title:gptOnly ? "Dot   /   GPT" : "Dot   /   全库",lines:lines,values:dotResults.first { !$0.observed.isEmpty }?.observed ?? [],stamp:stamp)
         }
-        let lines = finished.map { a in
+        let rows = finished.map { a in
             let result = lastResult(a.id)
             let status = result?.kind == "match" ? "匹配" : result?.kind == "mismatch" ? "不匹配" : "待确认"
-            return displayName(for: a) + "\n" + status + "  /  " + (result?.prediction ?? "—")
+            return TicketRow(name: anonymous ? alias(a.id) : displayName(for:a), status:status, model:result?.prediction ?? "—")
         }
-        return ReportCard(title:target,lines:[(round ? "本轮 · " : "最近 · ") + totals(finished)]+lines,values:scorer.profiles[target] ?? [],stamp:stamp)
+        let lines = rows.map { $0.name + "\n" + $0.status + "  /  " + $0.model }
+        return ReportCard(ticketRows:rows,title:target,lines:[(accountID != nil ? "单账号 · " : round ? "本轮 · " : "最近 · ") + totals(finished)]+lines,values:scorer.profiles[target] ?? [],stamp:stamp)
     }
     func exportCard(round: Bool = false) {
-        guard let data = reportCard(round: round)?.png() else { return }
+        guard let card = reportCard(round: round) else { return }
+        copyImage(card)
+    }
+    func exportTicket(round: Bool = false) {
+        guard let card = reportCard(round: round, anonymous: true) else { return }
+        copyImage(Ticket(card))
+    }
+    func copyImage<V: View>(_ content: V) {
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 2
+        guard let image = renderer.cgImage,
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return }
         let board = NSPasteboard.general
         board.clearContents()
         if board.setData(data,forType:.png) { flash(\.imageCopied) }

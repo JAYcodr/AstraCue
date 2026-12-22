@@ -57,7 +57,7 @@ import AppKit
         func snapshot(_ name: String, compact: Bool = false, source: Model? = nil, canvas: CGSize? = nil) async throws {
             let size = canvas ?? CGSize(width: compact ? 422 : 596, height: compact ? 84 : 760)
             let root = PanelContent(compact: compact, switchMode: {}, hide: {})
-                .environmentObject(source ?? m).frame(width: size.width,height: size.height)
+                .environmentObject(source ?? m).defaultAppStorage(defaults).frame(width: size.width,height: size.height)
             let v = NSHostingView(rootView: root)
             panel.contentView = v
             panel.setContentSize(size)
@@ -370,6 +370,48 @@ import AppKit
         precondition(m.results["north"]?.retried == true)
         precondition(m.completed == 5 && m.count("match") == 2 && m.count("mismatch") == 2 && m.count("unknown") == 1)
         try await snapshot("results")
+        let beforePrinting = m.selected
+        try await clickHelp("赛博验身")
+        try await captureCurrent("receipt-round")
+        precondition(m.ticketPreview?.scope == .round && m.ticketPreview?.ticket.card.ticketRows?.count == 5)
+        let choice = panel.contentView!.hitTest(NSPoint(x:490,y:panel.frame.height-34)) as! NSPopUpButton
+        precondition(choice.numberOfItems == 7)
+        select(choice,1)
+        precondition(m.ticketPreview?.scope == .recent)
+        try await click(34,34)
+        precondition(m.ticketPreview == nil)
+        try await click(207,424)
+        try await captureCurrent("receipt-single")
+        guard let single = m.ticketPreview else { fatalError("missing row ticket") }
+        precondition(single.scope == .account("studio") && single.ticket.card.stamp == "MISMATCH")
+        precondition(single.ticket.card.ticketRows?.count == 1 && !single.ticket.card.lines.joined().contains("@"))
+        let board = NSPasteboard.withUniqueName()
+        precondition(single.copy(to:board) && board.data(forType:.png) == single.png && single.png != nil)
+        board.releaseGlobally()
+        try await click(34,34)
+        precondition(m.ticketPreview == nil && m.selected == beforePrinting && m.hasAll && !m.busy)
+        print("Receipt entry, scope picker, single account, anonymous PNG and preview clipboard equality OK")
+        let wasRanch = m.ranch
+        m.ranch = true
+        m.receiveQuotas(m.accounts.enumerated().map { i, a in
+            OrbitSlot(id:a.id, reset:0, stale:false, fiveUsed:Double(i*19), weekUsed:77)
+        }, records:[:], at:Date())
+        m.feeding = "work01"
+        try await snapshot("ranch")
+        for ribbon in Ribbon.allCases where ribbon != .original {
+            defaults.set(ribbon.rawValue, forKey:"ribbon")
+            try await snapshot("ribbon-\(ribbon.rawValue)")
+        }
+        defaults.removeObject(forKey:"ribbon")
+        m.receiveQuotas([sooner, later], records:[:], at:clock)
+        m.feeding = nil
+        m.ranch = wasRanch
+        try await snapshot("list-restored")
+        precondition(PetState(false, Event(kind:"unknown", reason:"HTTP 529"), risk:nil) == .tired)
+        precondition(PetState(true, nil, risk:nil) == .asleep)
+        precondition(PetState(false, Event(kind:"mismatch", prediction:"gpt-5.6-luna"), risk:nil) == .alien)
+        let slot = OrbitSlot(id:"A", reset:0, stale:false, fiveUsed:25, weekUsed:90)
+        precondition(PanelQuota(slot, record:OrbitRecord(), date:Date()).fiveRemaining == 75)
         precondition(m.models == ["gpt-5.6-luna", "gpt-6.3-astra"])
         let score = m.results["studio"]!
         precondition(score.topCandidates?.count == 3 && score.confidence != nil && (score.validNumbers ?? 0) > 0)
@@ -397,6 +439,29 @@ import AppKit
             try data.write(to:URL(fileURLWithPath:CommandLine.arguments[1]+"/"+name+".png"))
         }
         try saveCard("report")
+        let ticket = Ticket(m.reportCard(anonymous:true)!)
+        precondition(!ticket.card.lines.joined().contains("@"))
+        precondition(ticket.seal.contains("CAUGHT"))
+        func printTicket(_ sample: Ticket, _ name: String) throws {
+            let receipt = ImageRenderer(content: sample)
+            receipt.scale = 2
+            let bitmap = NSBitmapImageRep(cgImage: receipt.cgImage!)
+            precondition(bitmap.pixelsWide == 1120)
+            let receiptData = bitmap.representation(using:.png,properties:[:])!
+            try receiptData.write(to: URL(fileURLWithPath: CommandLine.arguments[1]+"/"+name+".png"))
+        }
+        try printTicket(ticket,"ticket")
+        for (stamp,status,model) in [("VERIFIED","匹配",m.target),("REVIEW","待确认","—")] {
+            let rows = [TicketRow(name:"Account 01",status:status,model:model)]
+            let sample = ReportCard(ticketRows:rows,title:m.target,lines:["本轮 · " + status + " 1",status],
+                                    values:ticket.card.values,stamp:stamp)
+            try printTicket(Ticket(sample),"ticket-"+stamp)
+        }
+        try printTicket(Ticket(ReportCard(title:"混合指纹",lines:["70% × A","30% × B"],values:ticket.card.values,stamp:"MIX")),"ticket-MIX")
+        let blendBank = DotScorer(profiles: ["A":[1,0],"B":[0,1],"C":[0.7,0.3]])
+        let fit = Blend.fit("C",blendBank)!
+        precondition(abs(fit.values[0]-0.7)<1e-8 && fit.a != "C" && fit.b != "C")
+        precondition(Blend("A","B",0.7,blendBank).lines(blendBank,target:nil).last!.contains("1.0000"))
         m.masked = true
         precondition(!m.reportCard()!.lines.joined().contains(m.accounts[0].label))
         m.masked = false
@@ -546,6 +611,10 @@ import AppKit
 
         m.lab = 1
         try await snapshot("museum")
+        m.lab = 3
+        try await snapshot("fortune")
+        m.lab = 4
+        try await snapshot("mix")
         m.lab = 2
         m.human = "7 17 42 123 19 42 89 211 17 7 343 5 3 11 22 42 32 50 1 2 188 99 222 87"
         let human = HumanSample(m.human,bank:bank)

@@ -94,6 +94,7 @@ final class Model: ObservableObject {
     enum Page: String, CaseIterable { case accounts = "检测", timeline = "时间线", dot = "子代理" }
     var page: Page { timelineOpen ? .timeline : showDot ? .dot : .accounts }
     func navigate(_ destination: Page, account: String? = nil, event: UUID? = nil) {
+        ticketPreview = nil
         timelineEvent = event
         lab = 0
         timelineAccount = account
@@ -127,12 +128,17 @@ final class Model: ObservableObject {
     @Published var locate: String?
     @Published var pulse = Date.distantPast
     @Published var imageCopied = false
+    @Published var ticketPreview: ReceiptPreview?
     @Published var sound = UserDefaults.standard.bool(forKey: "sonar") {
         didSet { UserDefaults.standard.set(sound, forKey: "sonar"); Sonar.shared.toggle(sound) }
     }
     private var bank: Task<DotScorer, Error>?
     private var analysis: Task<Void, Never>?
     private var resets = [ReferenceWritableKeyPath<Model, Bool>: Task<Void, Never>]()
+    @Published var feeding: String?
+    @Published var ranch: Bool {
+        didSet { defaults.set(ranch, forKey: "ranch") }
+    }
     @Published var orbitRisks = [String:String]()
     var beforeCheck: (() -> Void)?
     var toolsMenu: (() -> Void)?
@@ -329,6 +335,7 @@ final class Model: ObservableObject {
         aliases = defaults.dictionary(forKey: "aliases") as? [String:Int] ?? [:]
         favorites = Set(defaults.stringArray(forKey: "favorites") ?? [])
         self.defaults = defaults
+        ranch = defaults.bool(forKey: "ranch")
         matrixMotion = defaults.object(forKey: "matrix.motion") as? Bool ?? true
         manualIDs = defaults.stringArray(forKey: "matrix.order") ?? []
         target = defaults.string(forKey: "selectedModel") ?? Self.initialModel

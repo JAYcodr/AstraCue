@@ -16,6 +16,7 @@ struct PanelQuota: Equatable {
     let end: Date?
     let estimated: Bool
     let remaining: Double?
+    let fiveRemaining: Double?
     let stale: Bool
     let synced: Date
     let missing: String
@@ -24,6 +25,7 @@ struct PanelQuota: Equatable {
         synced = date
         missing = slot.skip == nil ? "窗口未更新" : slot.reason(OrbitRecord(), now: date.timeIntervalSince1970) ?? "窗口缺失"
         let valid = slot.skip == nil || slot.skip == "week" || slot.skip == "window"
+        fiveRemaining = valid ? slot.fiveUsed.flatMap { $0.isFinite && $0 >= 0 ? max(0, 100 - $0) : nil } : nil
         let window = slot.window(record, now: date.timeIntervalSince1970)
         end = valid && window.end > 0 && window.end.isFinite ? Date(timeIntervalSince1970: window.end) : nil
         estimated = !window.confirmed
@@ -322,6 +324,8 @@ struct OrbitBudget {
             records[id] = rec
             save()
             status = "正在复核窗口 · " + name(id)
+            model.feeding = id
+            defer { model.feeding = nil }
             let reply = try await send("warm", id:id)
             guard !Task.isCancelled else { return }
             let event = Event(kind: reply.kind == "error" ? "unknown" : reply.kind,

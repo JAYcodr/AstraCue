@@ -241,14 +241,62 @@ import AVFoundation
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+    let ambient = AVAudioPlayerNode()
+    let music = AVAudioPlayerNode()
     private init() {
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+        for node in [player, ambient, music] {
+            engine.attach(node)
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+        }
     }
     func toggle(_ on: Bool) {
         enabled = on
-        if on { play([640]) } else { player.stop(); engine.stop() }
+        if on { play([640]) } else { player.stop(); if !ambient.isPlaying && !music.isPlaying { engine.stop() } }
     }
+    private func render(_ node: AVAudioPlayerNode, seconds: Double, sample: (Double) -> Double) {
+        if !engine.isRunning { do { try engine.start() } catch { return } }
+        let count = AVAudioFrameCount(44100 * seconds)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count) else { return }
+        buffer.frameLength = count
+        for i in 0..<Int(count) { buffer.floatChannelData![0][i] = Float(sample(Double(i)/44100)) }
+        node.scheduleBuffer(buffer, at: nil, options: .interrupts)
+        if !node.isPlaying { node.play() }
+    }
+
+    func radio(_ cue: UInt8) {
+        render(ambient, seconds: cue == 3 ? 0.86 : cue == 2 ? 0.28 : 0.04) { t in
+            switch cue {
+            case 3:
+                let u = t.truncatingRemainder(dividingBy: 0.29)
+                return 0.026 * sin(2 * .pi * 680 * u) * min(1,u*300) * exp(-20*u-3*t)
+            case 2:
+                return 0.018 * sin(2 * .pi * (87*t + 460*t*t)) * sin(.pi*t/0.28)
+            default:
+                return 0.024 * exp(-170*t) * (sin(5200*t) + 0.45*sin(13320*t))
+            }
+        }
+    }
+
+    func audition(_ profiles: [[Double]]) {
+        let tracks = profiles.map { p in
+            DotScorer.favorites(p).map { number -> (Double, Double) in
+                let step = (number-1)*20/max(1,p.count)
+                let semitone = step/5*12 + [0,2,4,7,9][step%5]
+                return (110 * pow(2, Double(semitone)/12), sqrt(p[number-1]/max(p.max() ?? 0, 1e-12)))
+            }
+        }
+        render(music, seconds: 1.6) { t in
+            let u = t.truncatingRemainder(dividingBy: 0.16)
+            var sum = 0.0
+            for (index, track) in tracks.enumerated() where !track.isEmpty {
+                let (hz, gain) = track[Int(t/0.16) % track.count]
+                let phase = 2 * Double.pi * hz * u
+                sum += gain * (sin(phase) + 0.24*sin(phase * (index == 0 ? 2 : 3)))
+            }
+            return 0.037 * sum * min(1,u*260) * exp(-28*u)
+        }
+    }
+
     func click() {
         play([1160], duration: 0.018, mechanical: true)
     }

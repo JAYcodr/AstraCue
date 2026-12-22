@@ -95,6 +95,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func ackOrbit(_ item: NSMenuItem) {
         if let id = item.representedObject as? String { orbit.acknowledge(id) }
     }
+    private let radio = GatewayRadio()
+    @objc func toggleRadio() { radio.set(!radio.active) }
+    @objc func openLab() { model.ticketPreview = nil; model.lab = 1; full() }
     @objc func toggleSound() { model.sound.toggle() }
     @objc func openPage(_ sender: NSMenuItem) {
         guard let page = Model.Page(rawValue: sender.title) else { return }
@@ -122,6 +125,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             menu.addItem(.separator())
         }
         add("异常简报…", "waveform.path.ecg", #selector(showPulse))
+        add("指纹实验室…", "waveform", #selector(openLab))
         add("网关观测…", "binoculars", #selector(showObservatory))
         add("窗口与预算…", "chart.bar", #selector(showOrbit))
         let warmup = menu.addItem(withTitle: orbit.enabled ? "自动预热 · 已开启" : "自动预热 · 已关闭", action: nil, keyEquivalent: "")
@@ -144,6 +148,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let sound = menu.addItem(withTitle: "提示音", action: #selector(toggleSound), keyEquivalent: "")
         sound.target = self
         sound.state = model.sound ? .on : .off
+        let station = menu.addItem(withTitle: "网关声呐电台", action: #selector(toggleRadio), keyEquivalent: "")
+        station.target = self
+        station.state = radio.active ? .on : .off
         if statusBar {
             menu.addItem(.separator())
             addUpdates(menu)
@@ -201,6 +208,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if UserDefaults.standard.bool(forKey: "gatewayRadio") { radio.set(true) }
         updates.busy = { [weak self] in
             guard let self else { return true }
             return self.model.busy || self.orbit.working
@@ -216,7 +224,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.action = #selector(toggle)
         }
         model.statusChanged = { [weak self] in self?.updateStatus() }
-        panel.dismiss = { [weak self] in self?.hide() }
+        panel.dismiss = { [weak self] in
+            guard let self else { return }
+            if self.model.ticketPreview != nil { self.model.ticketPreview = nil }
+            else { self.hide() }
+        }
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -377,6 +389,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var quotaPolling: Task<Void, Never>?
     func hide() {
+        model.ticketPreview = nil
         cancelFold()
         quotaPolling?.cancel()
         HoverHelp.shared.dismiss()
