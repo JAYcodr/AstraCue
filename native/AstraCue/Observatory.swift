@@ -50,7 +50,12 @@ struct ObservatoryDashboard: View {
     private func metric(_ title: String, _ value: String, _ caption: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).foregroundStyle(.secondary)
-            Text(value).font(.title2.bold()).monospacedDigit()
+            if MatrixText.supports(value) && value.count <= 8 {
+                MatrixText(word: value, pitch: min(3.1, 19 / CGFloat(max(1, value.count))))
+                    .foregroundStyle(Face.orange).frame(height: 24)
+            } else {
+                Text(value).monospacedDigit().foregroundStyle(Face.orange).frame(height: 24)
+            }
             Text(caption).font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
             .dashboardCard()
@@ -90,7 +95,7 @@ struct ObservatoryDashboard: View {
                             Text(row.Model).lineLimit(1).truncationMode(.middle)
                                 .frame(maxWidth: .infinity, alignment: .leading).help(row.Model)
                             Text("\(row.count)")
-                            Text("\(row.Failed)").foregroundStyle(row.Failed > 0 ? Color.orange : Color.secondary)
+                            Text("\(row.Failed)").foregroundStyle(row.Failed > 0 ? Face.bad : Face.dim)
                             Text(row.rate)
                             Text("\(row.Retried)")
                             Text("\(row.Canceled)")
@@ -99,7 +104,7 @@ struct ObservatoryDashboard: View {
                             reading(row.Speed, seconds: false)
                         }
                     }
-                }.monospacedDigit()
+                }.monospacedDigit().padding(12).dashboardCard()
                 if data.Models.isEmpty { Text("此时段没有可统计的网关请求").padding(32) }
             }
         }
@@ -108,12 +113,10 @@ struct ObservatoryDashboard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                DashboardTitle(title: "网关观测", symbol: .scope)
+                DashboardTitle(title: "网关观测", symbol: .scope, word: "SCOPE")
                 Spacer()
-                Picker("时间范围", selection: $period) {
-                    ForEach(PulsePeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 300)
-                Button("刷新", systemImage: "arrow.clockwise") { refresh = Date() }
+                PeriodPicker(period: $period).frame(width: 300)
+                Button { refresh = Date() } label: { HStack { Pixel(.refresh); Text("刷新") } }
                     .disabled(report == nil && warning == nil)
             }
             Text(range.lowerBound.formatted() + " – " + range.upperBound.formatted() + "  ·  本机 Magpie 网关").foregroundStyle(.secondary)

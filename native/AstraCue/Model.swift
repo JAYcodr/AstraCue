@@ -272,8 +272,8 @@ final class Model: ObservableObject {
         } catch { storageWarning = "时间线写入失败，本次记录未保存" }
     }
 
-    func observations(_ id: String) -> [Observation] {
-        do { return try store?.rows(for: id) ?? [] }
+    func observations(_ id: String, since: Date = .distantPast, limit: Int = -1) -> [Observation] {
+        do { return try store?.rows(for: id, limit: limit, since: since) ?? [] }
         catch { storageWarning = "无法读取时间线"; return [] }
     }
 

@@ -4,16 +4,102 @@ import AppKit
 import CoreText
 
 enum Theme {
-    static let panelCorner: CGFloat = 14
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    static var reduceTransparency: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
+}
+
+enum Face {
+    static let base = Color(red: 0.035, green: 0.039, blue: 0.04)
+    static let panel = Color(red: 0.059, green: 0.059, blue: 0.071)
+    static let key = Color(red: 0.10, green: 0.105, blue: 0.12)
+    static let alert = Color(red: 0.13, green: 0.075, blue: 0.085)
+    static let orange = Color(red: 1, green: 0.42, blue: 0.15)
+    static let good = Color(red: 0.31, green: 0.92, blue: 0.74)
+    static let bad = Color(red: 1, green: 0.29, blue: 0.41)
+    static let wait = Color(red: 1, green: 0.77, blue: 0.29)
+    static let dim = Color(white: 0.66)
+    static let inset: CGFloat = 20
+    static let screenHeight: CGFloat = 232
+    static let rowHeight: CGFloat = 58
+    static let keyHeight: CGFloat = 44
+    static let label = Font.system(size: 12, weight: .medium)
+}
+
+struct Cut: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        var path = Path()
+        let points: [(CGFloat,CGFloat)] = [
+            (8,0),(w-8,0),(w-8,4),(w-4,4),(w-4,8),(w,8),
+            (w,h-8),(w-4,h-8),(w-4,h-4),(w-8,h-4),(w-8,h),
+            (8,h),(8,h-4),(4,h-4),(4,h-8),(0,h-8),(0,8),(4,8),(4,4),(8,4)
+        ]
+        path.addLines(points.map { CGPoint(x: $0.0+rect.minX, y: $0.1+rect.minY) })
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct FacePlate: View {
+    var body: some View {
+        Canvas { c, size in
+            var path = Path()
+            for y in stride(from: 4.0, to: size.height, by: 8) {
+                for x in stride(from: 4.0, to: size.width, by: 8) {
+                    path.addEllipse(in: CGRect(x: x-1, y: y-1, width: 2, height: 2))
+                }
+            }
+            c.fill(path, with: .color(Color(white: 0.135)))
+        }.background(Face.base).accessibilityHidden(true)
+    }
+}
+
+enum FaceSymbol {
+    case eye, hidden, pause, more, pin, close, down, refresh, play, stop, copy, photo, grip, tick, empty, plus, lock
+    var pixels: [Int] {
+        switch self {
+        case .eye: [0,28,34,73,34,28,0]
+        case .hidden: [64,60,50,73,38,30,1]
+        case .pause: [0,54,54,54,54,54,0]
+        case .more: [0,0,0,73,0,0,0]
+        case .pin: [62,20,20,34,127,8,8]
+        case .close: [65,34,20,8,20,34,65]
+        case .down: [0,0,127,62,28,8,0]
+        case .refresh: [29,35,71,64,65,34,28]
+        case .play: [96,120,126,127,126,120,96]
+        case .stop: Array(repeating: 127, count: 7)
+        case .copy: [120,72,95,81,113,17,31]
+        case .photo: [127,65,69,81,105,71,127]
+        case .grip: [0,20,0,20,0,20,0]
+        case .tick: [85,0,85,0,85,0,85]
+        case .empty: [85,0,65,0,65,0,85]
+        case .plus: [8,8,8,127,8,8,8]
+        case .lock: [28,34,34,127,119,119,127]
+        }
+    }
+}
+
+struct Pixel: View {
+    let symbol: FaceSymbol
+    init(_ symbol: FaceSymbol) { self.symbol = symbol }
+    var body: some View {
+        Canvas { c, _ in
+            let d: CGFloat = symbol == .tick || symbol == .empty ? 3.2 : 1.9
+            var path = Path()
+            for (y,row) in symbol.pixels.enumerated() {
+                for x in 0..<7 where row & (64 >> x) != 0 {
+                    path.addEllipse(in: CGRect(x: CGFloat(2*x+2)-d/2, y: CGFloat(2*y+2)-d/2, width: d, height: d))
+                }
+            }
+            c.fill(path, with: .foreground)
+        }.frame(width: 16, height: 16).accessibilityHidden(true)
+    }
 }
 
 enum Dial {
-    static let orange = Color(red: 0.949, green: 0.416, blue: 0.180) // #F26A2E
-    static let match = Color(red: 0.39, green: 0.87, blue: 0.70)
-    static let mismatch = Color(red: 1, green: 0.48, blue: 0.42)
-    static let pending = Color(red: 1, green: 0.78, blue: 0.35)
+    static let orange = Face.orange
+    static let match = Face.good
+    static let mismatch = Face.bad
+    static let pending = Face.wait
     static func resultColor(_ kind: String) -> Color {
         switch kind {
         case "match": match
@@ -22,27 +108,13 @@ enum Dial {
         }
     }
 
-    static let key = RoundedRectangle(cornerRadius: 7, style: .continuous)
-    static let tray = RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
-    static let accent = LinearGradient(colors: [Color(red: 1, green: 0.53, blue: 0.27), orange],
-                                       startPoint: .top, endPoint: .bottom)
-    static let raised = Color.white.opacity(0.08)
-    static let mutedOnGraphite = Color(red: 0.69, green: 0.71, blue: 0.75) // #9A9DA3
+    static let key = Cut()
+    static let tray = Cut()
+    static let accent = Face.orange
+    static let raised = Face.key
+    static let mutedOnGraphite = Face.dim
     static let gap: CGFloat = 10
-    /// Margin between the shell's edge and the tiles: a little wider than the gaps between tiles,
-    /// so the tray reads as a frame around them rather than one more gutter.
-    static let shellInset: CGFloat = 14
-    /// The shell's corner is concentric with the tiles it holds, one inset further out.
-    static var shellRadius: CGFloat { Theme.panelCorner + shellInset }
     static let face = "Michroma"
-
-    static func graphite(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.086, green: 0.090, blue: 0.098) : Color(red: 0.110, green: 0.114, blue: 0.125)
-    }
-
-    static func frostTint(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.165, green: 0.173, blue: 0.188) : Color(red: 0.933, green: 0.941, blue: 0.949)
-    }
 
     /// The wide face is for numbers and short Latin labels only; CJK falls back to the system face.
     static func numeral(_ size: CGFloat) -> Font { .custom(face, size: size) }
@@ -95,131 +167,43 @@ struct MatrixMark: View {
     }
 }
 
-struct MatrixGrid: View {
-    var body: some View {
-        Canvas { context, size in
-            var dots = Path()
-            for y in stride(from: 2.0, to: size.height, by: 6) {
-                for x in stride(from: 2.0, to: size.width, by: 6) {
-                    dots.addEllipse(in: CGRect(x: x, y: y, width: 1.6, height: 1.6))
-                }
-            }
-            context.fill(dots, with: .color(.white.opacity(0.075)))
-        }.allowsHitTesting(false).accessibilityHidden(true)
-    }
-}
-
 struct DashboardTitle: View {
     let title: String
     let symbol: MatrixIcon
+    let word: String
 
     var body: some View {
         HStack(spacing: 10) {
-            MatrixMark(icon: symbol, pitch: 2.5)
-                .foregroundStyle(Dial.orange).frame(width: 32, height: 32)
-                .background(Dial.orange.opacity(0.13), in: Dial.key)
-            Text(title).font(.system(size: 17, weight: .semibold))
-        }
+            MatrixMark(icon: symbol, pitch: 2.5).foregroundStyle(Face.orange)
+            MatrixText(word: word, pitch: 2.2)
+            Text(title).font(.system(size: 14, weight: .semibold))
+        }.fixedSize()
+    }
+}
+
+struct FaceButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(Face.label).lineLimit(1)
+            .padding(.horizontal, 10).frame(height: 28)
+            .background(configuration.isPressed ? Face.orange : Face.key, in: Cut())
+            .foregroundStyle(configuration.isPressed ? Face.base : .white)
+            .opacity(enabled ? 1 : 0.45)
     }
 }
 
 extension View {
     func dashboard() -> some View {
-        background(Dial.graphite(.dark)).tint(Dial.orange).environment(\.colorScheme, .dark)
+        background(FacePlate()).font(Face.label).foregroundStyle(.white)
+            .buttonStyle(FaceButton()).tint(Face.orange).environment(\.colorScheme, .dark)
     }
 
     func dashboardCard() -> some View {
-        background(MatrixGrid().opacity(0.52).background(Color.black.opacity(0.27)).clipShape(Dial.tray))
-            .overlay(Dial.tray.strokeBorder(.white.opacity(0.09)).allowsHitTesting(false))
-    }
-}
-
-struct DialShell: View {
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Dial.shellRadius, style: .continuous)
-        let opaque = Theme.reduceTransparency
-        Group {
-            if #available(macOS 26.0, *), !opaque {
-                ZStack {
-                    LiquidGlass(radius: Dial.shellRadius)
-                    shape.fill(sweep(opaque: false))
-                }
-            } else {
-                ZStack {
-                    if !opaque { BehindWindowBlur(radius: Dial.shellRadius) }
-                    shape.fill(sweep(opaque: opaque))
-                }
-            }
-        }
-        // Outer hairline in the graphite hue (white on a dark page), then the white lip inside it,
-        // brightest along the top edge where the light falls.
-        .overlay(shape.strokeBorder(scheme == .dark ? Color.white.opacity(0.22) : Dial.graphite(.light).opacity(0.24), lineWidth: 1))
-        .overlay(shape.inset(by: 1).strokeBorder(
-            LinearGradient(colors: [Color.white.opacity(scheme == .dark ? 0.2 : 0.95), Color.white.opacity(scheme == .dark ? 0.05 : 0.75)],
-                           startPoint: .top, endPoint: .bottom),
-            lineWidth: 1.5))
-        .allowsHitTesting(false)
+        background(Face.panel, in: Cut())
     }
 
-    /// Top-left to bottom-right, a little steeper than the diagonal, as on the design board.
-    private func sweep(opaque: Bool) -> LinearGradient {
-        let stops: [Gradient.Stop]
-        if scheme == .dark {
-            stops = opaque
-                ? [.init(color: Color(red: 0.16, green: 0.17, blue: 0.19), location: 0),
-                   .init(color: Color(red: 0.07, green: 0.075, blue: 0.085), location: 1)]
-                : [.init(color: Color(red: 0.47, green: 0.50, blue: 0.55).opacity(0.18), location: 0),
-                   .init(color: Color(red: 0.03, green: 0.035, blue: 0.045).opacity(0.4), location: 1)]
-        } else if opaque {
-            stops = [.init(color: .white, location: 0),
-                     .init(color: Color(red: 0.937, green: 0.945, blue: 0.953), location: 0.45), // #EFF1F3
-                     .init(color: Color(red: 0.969, green: 0.973, blue: 0.976), location: 1)]
-        } else {
-            stops = [.init(color: Color.white.opacity(0.72), location: 0),
-                     .init(color: Color.white.opacity(0.36), location: 0.45),
-                     .init(color: Color.white.opacity(0.56), location: 1)]
-        }
-        return LinearGradient(stops: stops, startPoint: UnitPoint(x: 0.25, y: 0), endPoint: UnitPoint(x: 0.75, y: 1))
-    }
-}
-
-/// `NSGlassEffectView` clipped to the tray; it follows the system's appearance and accessibility
-/// settings (reduced transparency, increased contrast) on its own.
-@available(macOS 26.0, *)
-private struct LiquidGlass: NSViewRepresentable {
-    var radius: CGFloat
-
-    func makeNSView(context: Context) -> NSGlassEffectView {
-        let glass = NSGlassEffectView()
-        glass.style = .regular
-        glass.cornerRadius = radius
-        return glass
-    }
-
-    func updateNSView(_ glass: NSGlassEffectView, context: Context) {
-        glass.cornerRadius = radius
-    }
-}
-
-struct BehindWindowBlur: NSViewRepresentable {
-    var radius: CGFloat
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.blendingMode = .behindWindow
-        view.material = .popover
-        view.state = .active
-        view.wantsLayer = true
-        view.layer?.cornerCurve = .continuous
-        view.layer?.masksToBounds = true
-        view.layer?.cornerRadius = radius
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        view.layer?.cornerRadius = radius
+    func faceField() -> some View {
+        textFieldStyle(.plain).padding(10).background(Face.key, in: Cut())
     }
 }
 
@@ -245,20 +229,6 @@ struct DialRevealModifier: ViewModifier {
 }
 
 /// A big wide numeral that rolls when its value changes.
-struct DialNumeral: View {
-    let value: Int
-    var size: CGFloat = 64
-
-    var body: some View {
-        Text("\(value)")
-            .font(Dial.numeral(size))
-            .tracking(-size * 0.03)
-            .monospacedDigit()
-            .contentTransition(.numericText(value: Double(value)))
-            .animation(Dial.settle, value: value)
-    }
-}
-
 import AVFoundation
 
 @MainActor func feedback(_ pattern: NSHapticFeedbackManager.FeedbackPattern = .alignment) {
@@ -295,5 +265,25 @@ import AVFoundation
         }
         player.scheduleBuffer(buffer, at:nil, options:.interrupts)
         if !player.isPlaying { player.play() }
+    }
+}
+
+struct MatrixMeter: ProgressViewStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fraction = configuration.fractionCompleted ?? 0
+        Canvas { context, size in
+            let count = max(1, Int(size.width / 7))
+            let pitch = size.width / CGFloat(count)
+            var segments = Path()
+            for index in 0..<count {
+                segments.addEllipse(in: CGRect(x: CGFloat(index)*pitch, y: 0,
+                                        width: max(0, pitch-2), height: size.height))
+            }
+            context.fill(segments, with: .color(.white.opacity(0.13)))
+            context.clip(to: Path(CGRect(x: 0, y: 0, width: size.width*fraction, height: size.height)))
+            context.fill(segments, with: .color(tint))
+        }.frame(height: 5)
     }
 }

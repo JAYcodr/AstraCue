@@ -373,7 +373,7 @@ struct OrbitDashboard: View {
             let used = budget.reserved(at: date)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    DashboardTitle(title: "窗口与预算", symbol: .bars)
+                    DashboardTitle(title: "窗口与预算", symbol: .bars, word: "ORBIT")
                     Text(orbit.status).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(orbit.status)
                     Spacer()
                     if !orbit.enabled {
@@ -382,10 +382,11 @@ struct OrbitDashboard: View {
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("今日预留  \(used) / \(budget.limit) 条").bold()
+                        Text("今日预留")
+                        MatrixText(word: "\(used)/\(budget.limit)", pitch: 2.2).foregroundStyle(Face.orange)
                         Spacer()
                         Stepper("每日上限", value: Binding(get: { orbit.budget.limit },
-                            set: { orbit.setLimit($0) }), in: 0...9999, step: 3)
+                            set: { orbit.setLimit($0) }), in: 0...9999, step: 3).labelsHidden().help("调整每日上限")
                         Button("暂停") { orbit.setLimit(0) }
                         Button("恢复 30 条") { orbit.setLimit(30) }
                     }
@@ -408,7 +409,6 @@ struct OrbitDashboard: View {
                         LazyVStack(spacing: 10) {
                             ForEach(orbit.slots, id: \.id) { slot in
                                 row(slot, date)
-                                Divider()
                             }
                         }
                     }
@@ -427,14 +427,14 @@ struct OrbitDashboard: View {
         let now = date.timeIntervalSince1970
         let record = orbit.records[slot.id] ?? OrbitRecord()
         let window = slot.window(record, now: now)
-        let color: Color = window.confirmed ? .teal : .orange
+        let color: Color = window.confirmed ? Face.good : Face.orange
         let reason = slot.reason(record, now: now) ?? (!orbit.enabled ? "自动预热已关闭" :
             orbit.budget.available(at: date) ? "空闲 · 等待调度复核" : "预算不足一轮")
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(orbit.name(slot.id)).bold()
                 Spacer()
-                Text(reason).foregroundStyle(record.risk != nil ? Color.orange : .secondary)
+                Text(reason).foregroundStyle(record.risk != nil ? Face.bad : Face.dim)
             }
             if window.end > now {
                 let end = Date(timeIntervalSince1970: window.end)
@@ -449,26 +449,6 @@ struct OrbitDashboard: View {
             }
             Text("五小时剩余  \(remaining(slot.fiveUsed))     ·     七天剩余  \(remaining(slot.weekUsed))")
                 .foregroundStyle(.secondary).font(.callout)
-        }.padding(.trailing, 8)
-    }
-}
-
-private struct MatrixMeter: ProgressViewStyle {
-    let tint: Color
-
-    func makeBody(configuration: Configuration) -> some View {
-        let fraction = configuration.fractionCompleted ?? 0
-        Canvas { context, size in
-            let count = max(1, Int(size.width / 7))
-            let pitch = size.width / CGFloat(count)
-            var segments = Path()
-            for index in 0..<count {
-                segments.addRect(CGRect(x: CGFloat(index)*pitch, y: 0,
-                                        width: max(0, pitch-2), height: size.height))
-            }
-            context.fill(segments, with: .color(.white.opacity(0.13)))
-            context.clip(to: Path(CGRect(x: 0, y: 0, width: size.width*fraction, height: size.height)))
-            context.fill(segments, with: .color(tint))
-        }.frame(height: 5)
+        }.padding(12).background(record.risk != nil ? Face.alert : Face.panel, in: Cut())
     }
 }

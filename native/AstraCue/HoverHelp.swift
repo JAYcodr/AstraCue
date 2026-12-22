@@ -8,15 +8,15 @@ struct HoverCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Circle().fill(Dial.orange).frame(width: 6, height: 6)
+                Pixel(.tick).foregroundStyle(Face.orange)
                 Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
             }
             Text(detail).font(.system(size: 12)).lineSpacing(2)
                 .foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: 206, alignment: .leading).padding(.horizontal, 13).padding(.vertical, 11)
-        .background(Color(white: 0.135), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.14)))
+        .background(Face.key, in: Cut())
+        .overlay(Cut().stroke(.white.opacity(0.14)))
     }
 }
 

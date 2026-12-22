@@ -183,6 +183,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var revision = 0
     var hosting: NSHostingView<AnyView>?
     var renderedCompact: Bool?
+    private var fullSize = NSSize(width: 596, height: 760)
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard notification.object as? NSWindow === panel, !compact else { return }
+        fullSize = panel.frame.size
+    }
     var originKey: String { compact ? "compactOrigin" : "fullOrigin" }
 
     func updateStatus() {
@@ -272,8 +278,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             saved.map { screen.visibleFrame.contains($0) } ?? false
         } ?? item.button?.window?.screen ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
-        let width = min(visible.width - 20, compact ? 422 : 596)
-        let height = min(visible.height - 18, compact ? 84 : 760)
+        let width = min(visible.width - 20, compact ? 422 : fullSize.width)
+        let height = min(visible.height - 18, compact ? 84 : fullSize.height)
         let defaultOrigin = NSPoint(
             x: compact ? visible.midX - width/2 : visible.maxX - width - 12,
             y: visible.maxY - height - (compact ? 0 : 10)
@@ -287,13 +293,21 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             origin = defaultOrigin
         }
         let rect = NSRect(origin: origin, size: NSSize(width: width, height: height))
+        if renderedCompact != compact {
+            panel.minSize = .zero
+            if compact { panel.styleMask.remove(.resizable) }
+            else {
+                panel.styleMask.insert(.resizable)
+                panel.minSize = NSSize(width: min(596, width), height: min(680, height))
+            }
+        }
         if renderedCompact != compact || panel.frame.size != rect.size {
             let view = PanelContent(compact: compact, switchMode: { [weak self] in
                 guard let self else { return }
                 self.compact.toggle()
                 self.show()
             }, hide: { [weak self] in self?.hide() })
-                .environmentObject(model).frame(width: width, height: height)
+                .environmentObject(model).frame(maxWidth: .infinity, maxHeight: .infinity)
             if let hosting {
                 hosting.rootView = AnyView(view)
             } else {

@@ -84,6 +84,24 @@ enum PulsePeriod: String, CaseIterable {
     }
 }
 
+struct PeriodPicker: View {
+    @Binding var period: PulsePeriod
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(PulsePeriod.allCases, id: \.self) { option in
+                let active = period == option
+                Button { period = option } label: {
+                    Text(option.rawValue).font(Face.label)
+                        .foregroundStyle(active ? Face.base : Face.dim)
+                        .frame(maxWidth: .infinity).frame(height: 28)
+                        .background(active ? Face.orange : Face.key, in: Cut())
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }.accessibilityElement(children: .contain).accessibilityLabel("时间范围")
+    }
+}
+
 struct PulseDashboard: View {
     @ObservedObject var model: Model
     @State private var period = PulsePeriod.today
@@ -103,13 +121,11 @@ struct PulseDashboard: View {
         let range = period.range(at: now)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                DashboardTitle(title: "异常简报", symbol: .pulse)
+                DashboardTitle(title: "异常简报", symbol: .pulse, word: "PULSE")
                 Spacer()
-                Button("刷新", systemImage: "arrow.clockwise") { reload() }
+                Button { reload() } label: { HStack { Pixel(.refresh); Text("刷新") } }
             }
-            Picker("时间范围", selection: $period) {
-                ForEach(PulsePeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.labelsHidden().pickerStyle(.segmented)
+            PeriodPicker(period: $period)
             Text(pulseTime(range.lowerBound) + " – " + pulseTime(range.upperBound)).foregroundStyle(.secondary)
             if let warning = model.storageWarning { Text(warning).foregroundStyle(.orange) }
             if failed {
@@ -143,13 +159,20 @@ struct PulseDashboard: View {
         return VStack(alignment: .leading, spacing: 7) {
             Text("\(report.accounts) 个独立账号 · \(report.rows.count) 个样本").font(.headline)
             HStack(spacing: 16) {
-                Text("匹配 \(matches)").foregroundStyle(Dial.match)
-                Text("不匹配 \(mismatches)").foregroundStyle(Dial.mismatch)
-                Text("待确认 \(report.rows.count - matches - mismatches)").foregroundStyle(Dial.pending)
-            }
+                number(matches, "匹配", Face.good)
+                number(mismatches, "不匹配", Face.bad)
+                number(report.rows.count - matches - mismatches, "待确认", Face.wait)
+            }.padding(.vertical, 4)
             Text("匹配中有 \(report.rows.filter { $0.recovered }.count) 次重新匹配").foregroundStyle(.secondary)
         }.monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
             .padding(14).dashboardCard()
+    }
+
+    private func number(_ count: Int, _ label: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            MatrixText(word: String(format: "%02d", count), pitch: count > 999 ? 2 : 3.1).foregroundStyle(color)
+            Text(label).foregroundStyle(Face.dim)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func card(_ group: PulseGroup) -> some View {
@@ -162,7 +185,6 @@ struct PulseDashboard: View {
             }
             Text(group.id.model + "   ·   " + group.range).font(.caption).foregroundStyle(.secondary)
             Text(ids.map { model.alias($0) }.sorted().joined(separator: "、")).font(.caption).textSelection(.enabled)
-            Divider()
-        }
+        }.padding(12).dashboardCard()
     }
 }

@@ -52,8 +52,8 @@ import AppKit
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.appearance = NSAppearance(named: .darkAqua)
-        func snapshot(_ name: String, compact: Bool = false, source: Model? = nil) async throws {
-            let size = CGSize(width: compact ? 422 : 596, height: compact ? 84 : 760)
+        func snapshot(_ name: String, compact: Bool = false, source: Model? = nil, canvas: CGSize? = nil) async throws {
+            let size = canvas ?? CGSize(width: compact ? 422 : 596, height: compact ? 84 : 760)
             let root = PanelContent(compact: compact, switchMode: {}, hide: {})
                 .environmentObject(source ?? m).frame(width: size.width,height: size.height)
             let v = NSHostingView(rootView: root)
@@ -82,6 +82,76 @@ import AppKit
             for _ in 0..<500 where m.busy { try await Task.sleep(for: .milliseconds(60)) }
             precondition(!m.busy && m.error == nil, m.error ?? "timeout")
         }
+        do {
+            // Reference composition, isolated from the request-count and history fixtures.
+            let faceSuite = suite + ".face"
+            let faceDefaults = UserDefaults(suiteName: faceSuite)!
+            defer { faceDefaults.removePersistentDomain(forName: faceSuite) }
+            let face = Model(defaults: faceDefaults, timelinePath: path + ".face")
+            let names = ["Vega", "Altair", "Sirius", "Deneb", "Orion", "Atlas"]
+            let ids = ["02f5", "3dbf", "521a", "14f1", "18b8", "2ef2"]
+            face.update(names.indices.map { i in
+                Account(id: ids[i], label: names[i], plan: "Plus", off: i >= 4, models: ["gpt-6.1-terra"])
+            })
+            face.concurrency = 3
+            let now = Date()
+            let slots = (0..<4).map { i in
+                OrbitSlot(id: ids[i], reset: now.timeIntervalSince1970 + [3600.0,9660,14460,18780][i],
+                          stale: false, weekUsed: [67.0,60,8,76][i])
+            }
+            face.receiveQuotas(slots, records: [:], at: now)
+            for i in 0..<4 {
+                let id = ids[i]
+                face.batch.insert(id)
+                let kinds = ["MMMMMUMM","XXMXMMMMUUMM","MM","MMMMUMM"][i]
+                for (n, symbol) in kinds.enumerated().reversed() {
+                    let kind = symbol == "M" ? "match" : symbol == "X" ? "mismatch" : "unknown"
+                    face.logCheck(Event(kind: kind), id: id, target: face.target,
+                                  date: now.addingTimeInterval(-Double(120*i+n*60)), source: "手动")
+                }
+                face.results[id] = Event(kind: i == 1 ? "mismatch" : "match")
+                face.checkedAt[id] = now.addingTimeInterval(-Double(120*i))
+            }
+            try await snapshot("Home-Terra", source: face)
+            let nine = face.accounts + ["A", "B", "C"].map {
+                Account(id: $0, label: $0, plan: "Plus", off: false, models: [face.target])
+            }
+            func sample(_ id: String, _ age: Double, _ kind: String, _ target: String = "A") -> TimelineSample {
+                TimelineSample(account: id, row: Observation(target: target, source: "手动",
+                    date: now.addingTimeInterval(-age), event: Event(kind: kind), bank: nil))
+            }
+            let checks = [sample("C", -1, "match"), sample("A", 0, "mismatch"), sample("A", 1, "mismatch"),
+                          sample("A", 30, "match"), sample("B", 1801, "unknown"), sample("C", 86400, "match", "B"),
+                          sample("C", 86401, "mismatch")]
+            let grid = TimelineGrid(checks, now: now, day: nil, target: nil)
+            precondition(grid.counts == [0,2,1,2] && grid.records.count == 3 && grid.bars.count == 48)
+            precondition(grid.bars[47] == 1 && grid.lanes["A"]?[47] == 3 && grid.lanes["C"]?[0] == 1)
+            precondition(grid.lanes["B"]?[46] == 2 && grid.week.count == 7)
+            precondition(grid.visible(Array(nine.prefix(8)), expanded: false).count == 8)
+            precondition(grid.visible(nine, expanded: false).map(\.id) == ["A","B"])
+            precondition(grid.visible(nine, expanded: true).count == 9)
+            let clean = TimelineGrid(checks, now: now, day: nil, target: "B")
+            precondition(clean.fallback && clean.records.count == 1 && clean.visible(nine, expanded: false).isEmpty)
+            face.navigate(.timeline)
+            for n in 1...40 {
+                face.logCheck(Event(kind: n % 5 == 0 ? "mismatch" : "match", prediction: "gpt-6-luna"),
+                    id: ids[n % 4], target: "gpt-6.3-astra", date: now.addingTimeInterval(-Double(n*1900)), source: "手动")
+            }
+            try await snapshot("grid", source: face)
+            try await snapshot("grid-wide", source: face, canvas: CGSize(width: 840, height: 950))
+            face.update(nine)
+            try await snapshot("grid-folded", source: face)
+            face.update(Array(nine.suffix(3)))
+            for i in 0..<12 {
+                face.logCheck(Event(kind: "match"), id: "C", target: "A",
+                              date: now.addingTimeInterval(-Double(i * 3600)), source: "手动")
+            }
+            let recent = TimelineGrid(face.observations("C").map { TimelineSample(account: "C", row: $0) },
+                                      now: now, day: nil, target: nil)
+            precondition(recent.fallback && recent.records.count == 8 && recent.records.first?.row.date == now)
+            try await snapshot("grid-clean", source: face)
+            print("Rolling 48 columns, deduplicated bars, account folding and fallback OK")
+        }
         try await snapshot("empty")
         m.refresh()
         try await waitForJob()
@@ -93,6 +163,14 @@ import AppKit
         func anchors(_ view: NSView) -> [HelpAnchor] {
             if let anchor = view as? HelpAnchor { return [anchor] }
             return view.subviews.flatMap { anchors($0) }
+        }
+
+        func clickHelp(_ title: String) async throws {
+            guard let region = anchors(panel.contentView!).first(where: { $0.title == title }) else {
+                fatalError("Missing control: \(title)")
+            }
+            let rect = region.convert(region.bounds, to: nil)
+            try await click(rect.midX, panel.frame.height - rect.midY)
         }
 
         func popup(_ title: String) -> NSPopUpButton {
@@ -137,11 +215,11 @@ import AppKit
         HoverHelp.shared.dismiss()
         precondition(!helpPanel.isVisible)
         print("Hover anchors, passthrough and independent help panel OK")
-        try await click(229, 35)
+        try await clickHelp("时间线")
         precondition(m.page == .timeline)
-        try await click(282, 35)
+        try await clickHelp("子代理")
         precondition(m.page == .dot && !m.timelineOpen)
-        try await click(183, 35)
+        try await clickHelp("检测")
         precondition(m.page == .accounts && !m.showDot)
         print("Persistent page navigation OK")
         let clock = Date()
@@ -154,7 +232,7 @@ import AppKit
         try await snapshot("matrix")
         for (i, y) in [371,380,401,423,436,436].enumerated() {
             let type: NSEvent.EventType = i == 0 ? .leftMouseDown : i == 5 ? .leftMouseUp : .leftMouseDragged
-            let event = NSEvent.mouseEvent(with: type, location: NSPoint(x:33,y:panel.frame.height-CGFloat(y)),
+            let event = NSEvent.mouseEvent(with: type, location: NSPoint(x:26,y:panel.frame.height-CGFloat(y)),
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
             panel.sendEvent(event)
@@ -168,13 +246,13 @@ import AppKit
         m.setOrder([])
         precondition(m.displayAccounts(at:clock).first?.id == "work01")
         print("Native matrix quota, expiry, drag, persistence and reset OK")
-        try await click(410,318)
+        try await click(442,308)
         precondition(m.hasAll && m.pickedOff == 3,"unexpected selection \(m.selected)")
-        try await click(527,318)
+        try await click(547,308)
         precondition(m.picked.count == 3 && m.pickedOff == 3)
         try await snapshot("offOnly")
-        try await click(60,501)
-        try await click(60,564)
+        try await click(42,486)
+        try await click(42,550)
         precondition(m.picked.map(\.id) == ["spare"])
         try await snapshot("selected")
         m.select()
@@ -337,7 +415,7 @@ import AppKit
         precondition(m.dotCollapsed && m.dotResults.first?.topCandidates.count == 3, m.dotError ?? "dot")
         try saveCard("dotCard")
         try await snapshot("dotResults")
-        try await click(160,269)
+        try await click(160,277)
         try await Task.sleep(for:.milliseconds(450))
         let view = panel.contentView!
         view.layoutSubtreeIfNeeded()
@@ -345,7 +423,7 @@ import AppKit
         view.cacheDisplay(in: view.bounds, to: expanded)
         try expanded.representation(using: .png, properties: [:])!.write(to:
             URL(fileURLWithPath: CommandLine.arguments[1] + "/expanded.png"))
-        try await click(85,212)
+        try await clickHelp("编辑回复")
         precondition(!m.dotCollapsed)
         try await Task.sleep(for: .milliseconds(540))
         guard let editor = panel.firstResponder as? NSTextView else { fatalError("Editor did not focus") }

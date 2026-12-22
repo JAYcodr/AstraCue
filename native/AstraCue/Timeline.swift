@@ -104,8 +104,9 @@ final class TimelineStore {
         }
     }
 
-    func rows(for account: String, limit: Int = -1) throws -> [Observation] {
-        try statement("SELECT payload FROM checks WHERE account=? ORDER BY stamp DESC, rowid DESC LIMIT \(limit)", account: account) { stmt in
+    func rows(for account: String, limit: Int = -1, since: Date = .distantPast) throws -> [Observation] {
+        try statement("SELECT payload FROM checks WHERE account=? AND stamp>=? ORDER BY stamp DESC, rowid DESC LIMIT \(limit)", account: account) { stmt in
+            sqlite3_bind_double(stmt, 2, since.timeIntervalSince1970)
             var rows = [Observation]()
             let decoder = JSONDecoder()
             while true {
@@ -142,16 +143,20 @@ struct TimelineHistory {
 
 struct AccountTimelineView: View {
     @EnvironmentObject var m: Model
+    @State private var browsing = false
     @State private var query = ""
     @State private var rows = [Observation]()
     @State private var target: String?
 
     var body: some View {
         VStack(spacing: 12) {
-            if m.timelineAccount != nil {
+            if m.timelineAccount != nil || browsing {
                 HStack {
-                    Button { m.timelineAccount = nil } label: {
-                        Label("账号列表", systemImage: "chevron.left").foregroundStyle(Dial.orange)
+                    Button {
+                        if m.timelineAccount != nil { m.timelineAccount = nil }
+                        else { browsing = false }
+                    } label: {
+                        Label(browsing && m.timelineAccount != nil ? "账号列表" : "时间线概览", systemImage: "chevron.left").foregroundStyle(Dial.orange)
                     }
                     Spacer()
                 }
@@ -159,11 +164,13 @@ struct AccountTimelineView: View {
             if let warning = m.storageWarning { Text(warning).foregroundStyle(.yellow) }
             if let account = m.accounts.first(where: { $0.id == m.timelineAccount }) {
                 detail(account).id(account.id)
-            } else {
+            } else if browsing {
                 directory
+            } else {
+                TimelineOverview { browsing = true }
             }
         }
-        .buttonStyle(.plain).padding(16).frame(maxHeight: .infinity, alignment: .top)
+        .buttonStyle(.plain).frame(maxHeight: .infinity, alignment: .top)
         .animation(Dial.page, value: m.timelineAccount)
         .onAppear { reload(reset: true) }
         .onChange(of: m.timelineAccount) { reload(reset: true) }
@@ -187,7 +194,7 @@ struct AccountTimelineView: View {
         let matches = m.search(query)
         return VStack {
             TextField(m.masked ? "搜索代号" : "搜索账号、代号或备注", text: $query)
-                .textFieldStyle(.roundedBorder)
+                .faceField()
             ScrollView {
                 LazyVStack(spacing: 6) {
                     if matches.isEmpty { Text("没有找到账号").padding() }
@@ -208,7 +215,7 @@ struct AccountTimelineView: View {
                                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                                 }.contentShape(Rectangle())
                             }
-                        }.padding(9).background(Dial.raised, in: Dial.key)
+                        }.padding(9).dashboardCard()
                     }
                 }
             }
@@ -229,7 +236,7 @@ struct AccountTimelineView: View {
             }
             if !m.masked {
                 TextField("本机备注", text: Binding(get: { m.notes[a.id] ?? "" },
-                    set: { m.notes[a.id] = String($0.prefix(100)) })).textFieldStyle(.roundedBorder)
+                    set: { m.notes[a.id] = String($0.prefix(100)) })).faceField()
             }
             if models.count > 1 {
                 let options: [String?] = [nil] + models
@@ -261,7 +268,7 @@ struct AccountTimelineView: View {
             }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12).dashboardCard()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 4) {
                     if entries.isEmpty { Text("该账号暂无检测记录").foregroundStyle(.secondary) }
                     ForEach(entries) { row in
                         HStack(alignment: .top, spacing: 10) {
@@ -280,8 +287,7 @@ struct AccountTimelineView: View {
                                 Text(row.date.formatted(date: .numeric, time: .standard) + " · 库 " + (row.bank ?? "未知"))
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
-                        }
-                        Divider()
+                        }.padding(12).background(row.event.kind == "mismatch" ? Face.alert : Face.panel, in: Cut())
                     }
                 }
             }.id(target)
@@ -322,6 +328,313 @@ extension TimelineStore {
                                            model: model, kind: kind, reason: field(4), recovered: field(5) == "mismatch"))
             default: throw Failure.database
             }
+        }
+    }
+}
+
+struct TimelineSample: Identifiable {
+    let account: String
+    let row: Observation
+    var id: UUID { row.id }
+    var severity: Int {
+        switch row.event.kind {
+        case "match": 1
+        case "mismatch": 3
+        default: 2
+        }
+    }
+}
+
+struct TimelineGrid {
+    static let columns = 48
+    static let recentLimit = 8
+    let range: DateInterval
+    let days: [Date]
+    var lanes = [String: [Int]]()
+    var week = Array(repeating: Array(repeating: 0, count: columns), count: 7)
+    var bars = Array(repeating: 0, count: columns)
+    var counts = [0, 0, 0, 0]
+    var alerts = Set<String>()
+    var records = [TimelineSample]()
+    var fallback = false
+
+    static func dates(_ now: Date, calendar: Calendar = .current) -> [Date] {
+        let today = calendar.startOfDay(for: now)
+        return (-6...0).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
+    }
+
+    // Input is newest first. Count every check, but only one mismatch per account per column.
+    init(_ samples: [TimelineSample], now: Date, day: Date?, target: String?, calendar: Calendar = .current) {
+        days = Self.dates(now, calendar: calendar)
+        range = day.flatMap { calendar.dateInterval(of: .day, for: $0) }
+            ?? DateInterval(start: now.addingTimeInterval(-86400), end: now)
+        var recent = [TimelineSample]()
+        var older = [TimelineSample]()
+        for sample in samples {
+            let date = sample.row.date
+            guard date <= now, target == nil || sample.row.target == target else { continue }
+            let level = sample.severity
+            if let index = days.firstIndex(of: calendar.startOfDay(for: date)) {
+                let time = calendar.dateComponents([.hour, .minute], from: date)
+                let slot = (time.hour ?? 0) * 2 + (time.minute ?? 0) / 30
+                week[index][slot] = max(week[index][slot], level)
+            }
+            guard date >= range.start, day == nil || date < range.end else {
+                if older.count < Self.recentLimit { older.append(sample) }
+                continue
+            }
+            let column = min(Self.columns - 1, Int(date.timeIntervalSince(range.start) / range.duration * Double(Self.columns)))
+            let id = sample.account
+            if lanes[id] == nil { lanes[id] = Array(repeating: 0, count: Self.columns) }
+            let previous = lanes[id]![column]
+            if level == 3 && previous != 3 { bars[column] += 1 }
+            if level > previous { lanes[id]![column] = level }
+            counts[level] += 1
+            if level > 1 {
+                alerts.insert(id)
+                records.append(sample)
+            }
+            if recent.count < Self.recentLimit { recent.append(sample) }
+        }
+        fallback = records.isEmpty
+        if fallback {
+            records = recent
+            if day == nil { records += older.prefix(Self.recentLimit - recent.count) }
+        }
+    }
+
+    func visible(_ accounts: [Account], expanded: Bool) -> [Account] {
+        accounts.count > 8 && !expanded ? accounts.filter { alerts.contains($0.id) } : accounts
+    }
+}
+
+private struct TimelineOverview: View {
+    @EnvironmentObject var m: Model
+    let browse: () -> Void
+    @State private var grid = TimelineGrid([], now: Date(), day: nil, target: nil)
+    @State private var models = [String]()
+    @State private var samples = [TimelineSample]()
+    @State private var target: String?
+    @State private var day: Date?
+    @State private var expanded = false
+    @State private var selected: Int?
+
+    private func refresh() {
+        let time = Date()
+        let dates = TimelineGrid.dates(time)
+        if let day, !dates.contains(day) { self.day = nil }
+        var result = [TimelineSample]()
+        for account in m.accounts {
+            var rows = m.observations(account.id, since: dates[0])
+            if rows.count < TimelineGrid.recentLimit { rows = m.observations(account.id, limit: TimelineGrid.recentLimit) }
+            result += rows.map { TimelineSample(account: account.id, row: $0) }
+        }
+        samples = result.sorted { $0.row.date > $1.row.date }
+        models = Set(samples.map { $0.row.target }).sorted()
+        if let target, !models.contains(target) { self.target = nil }
+        rebuild(at: time)
+    }
+
+    private func rebuild(at time: Date = Date()) {
+        grid = TimelineGrid(samples, now: time, day: day, target: target)
+    }
+
+    var body: some View {
+        let accounts = m.ordered
+        let visible = grid.visible(accounts, expanded: expanded)
+        VStack(spacing: 10) {
+            summary(grid)
+            VStack(spacing: 2) {
+                HStack {
+                    if let day {
+                        Button("‹  近 24 小时") { self.day = nil }
+                            .foregroundStyle(Face.orange)
+                        Text(day.formatted(.dateTime.month().day())).bold()
+                    } else { Text("近 24 小时").font(.headline) }
+                    Spacer()
+                    if let selected {
+                        let interval = grid.range.duration / Double(TimelineGrid.columns)
+                        let start = grid.range.start.addingTimeInterval(Double(selected) * interval)
+                        Text(Self.clock(start) + " – " + Self.clock(start.addingTimeInterval(interval)) +
+                             " · 不匹配 \(grid.bars[selected]) 个账号").foregroundStyle(Face.orange)
+                    } else {
+                        Text("顶部柱高 = 不匹配账号数").foregroundStyle(Face.dim)
+                    }
+                }
+                lane("") { strip(grid.bars, bars: true) }.frame(height: 32)
+                if !visible.isEmpty {
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(visible) { account in
+                                HStack(spacing: 6) {
+                                    Button { m.timelineAccount = account.id } label: {
+                                        label(m.displayName(for: account))
+                                    }.help(m.displayName(for: account))
+                                    strip(grid.lanes[account.id] ?? Array(repeating: 0, count: TimelineGrid.columns))
+                                }.frame(height: 21)
+                            }
+                        }
+                    }.frame(height: CGFloat(min(8, visible.count)) * 21)
+                }
+                if accounts.count > 8 && grid.alerts.count < accounts.count {
+                    Button(expanded ? "收起无异常账号  ▴" : "展开其余 \(accounts.count - visible.count) 个无异常账号  ▾") {
+                        expanded.toggle()
+                    }.foregroundStyle(Face.dim).frame(height: 21)
+                }
+                lane("") {
+                    HStack(spacing: 0) {
+                        ForEach(0..<6, id: \.self) { i in
+                            let date = grid.range.start.addingTimeInterval(Double(i) * grid.range.duration / 6)
+                            Text(Self.clock(date)).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }.monospacedDigit().foregroundStyle(Face.dim)
+                }.frame(height: 18)
+            }.padding(12).background(Face.panel, in: Cut())
+            VStack(spacing: 0) {
+                HStack {
+                    Text("近 7 天").font(.headline)
+                    Spacer()
+                    Text("点某天，在上方展开").foregroundStyle(Face.dim)
+                }.padding(.bottom, 5)
+                ForEach(grid.days.indices, id: \.self) { i in
+                    let date = grid.days[i]
+                    Button { day = day == date ? nil : date } label: {
+                        lane(date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))) {
+                            strip(grid.week[i], small: true)
+                        }.frame(height: 17).contentShape(Rectangle())
+                    }.foregroundStyle(day == date ? Face.orange : i == 6 ? .white : Face.dim)
+                }
+            }.padding(12).background(Face.panel, in: Cut())
+            records(grid)
+        }
+        .font(Face.label)
+        .onAppear { refresh() }
+        .onChange(of: m.timelineRevision) { refresh() }
+        .onChange(of: m.accounts) { refresh() }
+        .onChange(of: day) { expanded = false; selected = nil; rebuild() }
+        .onChange(of: target) { expanded = false; selected = nil; rebuild() }
+        .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { time in
+            if grid.days.last == Calendar.current.startOfDay(for: time) { rebuild(at: time) }
+            else { refresh() }
+        }
+    }
+
+    private func summary(_ grid: TimelineGrid) -> some View {
+        let titles = ["全部模型"] + models
+        return HStack(spacing: 8) {
+            ForEach([1, 3, 2], id: \.self) { level in
+                MatrixText(word: String(format: "%02d", grid.counts[level]), pitch: 2.2)
+                    .foregroundStyle(Self.color(level))
+                Text(["", "匹配", "待确认", "不匹配"][level]).foregroundStyle(Face.dim)
+            }
+            Spacer(minLength: 2)
+            Button("账号列表", action: browse).foregroundStyle(Face.dim)
+            if models.count > 1 {
+                MenuFace(title: target ?? titles[0]).overlay {
+                    CuePopup(titles: titles, selected: target.flatMap { titles.firstIndex(of: $0) } ?? 0) {
+                        target = $0 == 0 ? nil : titles[$0]
+                    }
+                }.hoverHelp("概览模型", "仅筛选时间线，不改变检测目标。")
+            }
+        }.lineLimit(1).frame(height: 26)
+    }
+
+    nonisolated private static func color(_ level: Int) -> Color {
+        [Color(white: 0.26), Face.good, Face.wait, Face.bad][level]
+    }
+
+    private func label(_ name: String) -> some View {
+        Text(verbatim: name).lineLimit(1).truncationMode(.middle)
+            .frame(width: 72, alignment: .leading).contentShape(Rectangle())
+    }
+
+    private func lane<Content: View>(_ name: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 6) { label(name); content() }
+    }
+
+    private func strip(_ values: [Int], bars: Bool = false, small: Bool = false) -> some View {
+        Canvas { context, size in
+            let step = size.width / CGFloat(values.count)
+            let peak = max(4, values.max() ?? 0)
+            for (i, value) in values.enumerated() {
+                let x = (CGFloat(i) + 0.5) * step
+                let y = size.height / 2
+                func dot(_ dx: CGFloat, _ dy: CGFloat, _ r: CGFloat, _ level: Int) {
+                    let rect = CGRect(x: x + dx - r, y: dy - r, width: r*2, height: r*2)
+                    context.fill(Path(ellipseIn: rect), with: .color(Self.color(level)))
+                }
+                if !small && selected == i {
+                    let rect = CGRect(x: x-step/2, y: 0, width: step, height: size.height)
+                    context.fill(Path(rect), with: .color(Face.orange.opacity(0.18)))
+                    context.stroke(Path(rect.insetBy(dx: 0.5, dy: 0)), with: .color(Face.orange))
+                }
+                if value == 0 { dot(0, bars ? size.height-4 : y, 0.9, 0) }
+                else if bars {
+                    let n = Int(ceil(4 * Double(value) / Double(peak)))
+                    for j in 0..<n { dot(0, size.height-4-CGFloat(j)*7, 2.5, 3) }
+                } else if small {
+                    dot(0, y, 1.65, value)
+                    if value == 3 { dot(0, y-4, 1.65, value); dot(0, y+4, 1.65, value) }
+                } else {
+                    for j in -1...1 {
+                        for k in -1...1 where value != 3 || abs(j) == abs(k) {
+                            dot(CGFloat(j)*2.5, y+CGFloat(k)*2.5, 1, value)
+                        }
+                    }
+                }
+            }
+        }.overlay {
+            if !small {
+                GeometryReader { proxy in
+                    Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
+                        if case .active(let point) = phase {
+                            selected = min(values.count-1, max(0, Int(point.x / max(1, proxy.size.width) * CGFloat(values.count))))
+                        } else { selected = nil }
+                    }
+                }
+            }
+        }
+    }
+
+    private static func clock(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+
+    private func records(_ grid: TimelineGrid) -> some View {
+        let names = Dictionary(uniqueKeysWithValues: m.accounts.map { ($0.id, m.displayName(for: $0)) })
+        return VStack(spacing: 10) {
+            HStack {
+                Text(grid.fallback ? "最近检测" : "异常记录").font(.headline)
+                Spacer()
+                Text("\(grid.records.count) 条，最新在前").foregroundStyle(Face.dim)
+            }
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 3) {
+                    if grid.records.isEmpty {
+                        Text(m.accounts.isEmpty ? "请先导入账号" : "暂无检测记录").foregroundStyle(Face.dim).padding()
+                    }
+                    ForEach(grid.records) { sample in
+                        let row = sample.row
+                        let color = Self.color(sample.severity)
+                        Button { m.timelineAccount = sample.account } label: {
+                            HStack(spacing: 10) {
+                                Text(Calendar.current.isDateInToday(row.date) ? "今天" : row.date.formatted(.dateTime.month(.twoDigits).day(.twoDigits)))
+                                    .frame(width: 45).foregroundStyle(Face.dim)
+                                MatrixText(word: Self.clock(row.date), pitch: 1.65)
+                                MatrixMark(icon: sample.severity == 3 ? .cross : sample.severity == 1 ? .check : .pending)
+                                    .foregroundStyle(color)
+                                label(names[sample.account] ?? "—")
+                                Text(sample.severity == 3 ? row.event.prediction.map { "指纹识别为 " + $0 } ?? "不匹配" :
+                                    sample.severity == 2 ? "结果待确认" : "匹配").foregroundStyle(color)
+                                Spacer(minLength: 0)
+                                Text(row.target).foregroundStyle(Face.dim).truncationMode(.middle)
+                            }.lineLimit(1).padding(.horizontal, 10).frame(height: 43)
+                            .background(Face.panel).contentShape(Rectangle())
+                        }.help(row.target + " · " + row.title)
+                    }
+                }
+            }.id(day).id(target)
         }
     }
 }

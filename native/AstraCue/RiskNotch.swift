@@ -91,7 +91,7 @@ struct RiskCard: View {
     var body: some View {
         VStack(spacing: 7) {
             HStack(spacing: 7) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Dial.orange)
+                MatrixMark(icon: .pending).foregroundStyle(Face.wait)
                 Text("\(ids.count) 个账号待处理").fontWeight(.semibold)
                 if expanded {
                     Spacer()
@@ -104,7 +104,7 @@ struct RiskCard: View {
                         HStack {
                             Text(orbit.name(id)).fontWeight(.medium)
                             Spacer()
-                            Text(orbit.records[id]?.risk ?? "").foregroundStyle(.orange).lineLimit(1)
+                            Text(orbit.records[id]?.risk ?? "").foregroundStyle(Face.bad).lineLimit(1)
                         }
                         HStack(spacing: 14) {
                             Button("查看详情") { orbit.review(id, test: false) }
@@ -114,7 +114,7 @@ struct RiskCard: View {
                             Button("已知晓") { orbit.acknowledge(id) }
                         }.buttonStyle(.borderless).tint(Dial.orange)
                     }.padding(.horizontal, 12).frame(height: 65)
-                    .background(.white.opacity(0.085), in: RoundedRectangle(cornerRadius: 13))
+                    .background(Face.panel, in: Cut())
                 }
                 if ids.count > 3 { Text("还有 \(ids.count - 3) 个 · 右键菜单栏图标查看全部").foregroundStyle(.secondary) }
             }
@@ -122,7 +122,7 @@ struct RiskCard: View {
         .font(.system(size: 12)).padding(.horizontal, 15).padding(.top, inset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .foregroundStyle(.white)
-        .background(NotchShape(corner: expanded ? 23 : 15).fill(.black))
+        .background(FacePlate())
         .overlay(NotchShape(corner: expanded ? 23 : 15).stroke(.white.opacity(0.13)))
         .clipShape(NotchShape(corner: expanded ? 23 : 15))
         .environment(\.colorScheme, .dark)
