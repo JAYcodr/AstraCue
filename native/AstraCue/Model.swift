@@ -81,6 +81,9 @@ final class Model: ObservableObject {
     @Published var testing = false
     @Published var error: String?
     @Published var imported = false
+    @Published var panelVisible = true
+    var panelMotion: Bool { panelVisible && matrixMotion && !Theme.reduceMotion }
+
     @Published var matrixMotion: Bool {
         didSet { defaults.set(matrixMotion, forKey: "matrix.motion") }
     }

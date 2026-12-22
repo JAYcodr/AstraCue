@@ -89,7 +89,7 @@ struct Ranch: View {
                             Spacer(minLength: 1)
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? (ribbonInk ?? Face.orange) : Face.dim)
                         }
-                        PetSprite(state: state, feeding: feeding, motion: m.matrixMotion && !Theme.reduceMotion)
+                        PetSprite(state: state, feeding: feeding, motion: m.panelMotion)
                         Text(feeding ? "★ 预热中" : state.rawValue).foregroundStyle(feeding ? Face.wait : state.tint)
                         HStack(spacing: 2) {
                             ForEach(0..<10, id: \.self) { i in

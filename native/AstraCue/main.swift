@@ -192,6 +192,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var renderedCompact: Bool?
     private var fullSize = NSSize(width: 596, height: 760)
 
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard notification.object as? NSWindow === panel else { return }
+        let visible = panel.occlusionState.contains(.visible)
+        if model.panelVisible != visible { model.panelVisible = visible }
+    }
+
     func windowDidEndLiveResize(_ notification: Notification) {
         guard notification.object as? NSWindow === panel, !compact else { return }
         fullSize = panel.frame.size

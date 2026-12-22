@@ -349,15 +349,54 @@ private struct MatrixPrint: View {
         0b0000000000111111110000000000,
         0b0000000000000100000000000000,
     ]
+    // Keep the idle fingerprint static. Core Animation moves a single ring
+    // behind a fixed dot mask without scheduling SwiftUI layout every frame.
+    private struct IdleRipple: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView(frame: CGRect(x: 0, y: 0, width: 168, height: 188))
+            let dots = CGMutablePath()
+            for (y, row) in MatrixPrint.rows.enumerated() {
+                for x in 0..<28 where row & (1 << (27-x)) != 0 {
+                    dots.addEllipse(in: CGRect(x: x*6, y: y*6, width: 5, height: 5))
+                }
+            }
+            let mask = CAShapeLayer()
+            mask.frame = view.bounds
+            mask.path = dots
+            let ring = CAShapeLayer()
+            ring.frame = view.bounds
+            ring.isGeometryFlipped = true
+            ring.mask = mask
+            ring.fillColor = nil
+            ring.strokeColor = NSColor.yellow.withAlphaComponent(0.13).cgColor
+            ring.lineWidth = 19.2
+            view.layer = ring
+            view.wantsLayer = true
+            let ripple = CABasicAnimation(keyPath: "path")
+            func circle(_ r: CGFloat) -> CGPath {
+                CGPath(ellipseIn: CGRect(x: 83.5-r, y: 92.5-r, width: 2*r, height: 2*r), transform: nil)
+            }
+            ripple.fromValue = circle(0.01)
+            ripple.toValue = circle(120)
+            ripple.duration = 4
+            ripple.repeatCount = .infinity
+            ring.add(ripple, forKey: "ripple")
+            return view
+        }
+
+        func updateNSView(_ view: NSView, context: Context) {}
+    }
+
     var body: some View {
         ZStack {
-            TimelineView(.animation(minimumInterval: scanning ? 1/40 : 1/15, paused: !motion || folded)) { tick in
+            let idle = !scanning && hit == .distantPast
+            TimelineView(.animation(minimumInterval: 1/40, paused: idle || !motion || folded)) { tick in
                 Canvas { c, _ in
                     let time = tick.date.timeIntervalSince(scanStart)
                     let line = Int(max(0, time) * 24) % 38
                     let age = tick.date.timeIntervalSince(hit)
                     let burst = motion && age >= 0 && age < 0.62
-                    let radius = burst ? age * 38 : time.truncatingRemainder(dividingBy: 4) * 5
+                    let radius = age * 38
                     var lit = Path(), dark = Path(), beam = Path(), halo = Path(), trail = Path()
                     for (y,row) in Self.rows.enumerated() {
                         for x in 0..<28 {
@@ -367,7 +406,6 @@ private struct MatrixPrint: View {
                                 dark.addEllipse(in: rect.insetBy(dx: 1.5, dy: 1.5))
                                 continue
                             }
-                            let distance = hypot(Double(x)-13.5, Double(y)-15)
                             if burst && !success && ((8...11).contains(y) || (18...20).contains(y)) {
                                 rect.origin.x += glitch
                                 if Int(age*9) % 2 == 0 && (x+y)%3 != 0 { halo.addEllipse(in: rect); continue }
@@ -375,7 +413,7 @@ private struct MatrixPrint: View {
                             lit.addEllipse(in: rect)
                             if motion && scanning && !burst && (1...5).contains(line-y) {
                                 if line-y <= 2 { halo.addEllipse(in: rect) } else { trail.addEllipse(in: rect) }
-                            } else if motion && (burst ? success : !scanning) && abs(distance-radius) < 1.6 {
+                            } else if burst && success && abs(hypot(Double(x)-13.5, Double(y)-15)-radius) < 1.6 {
                                 halo.addEllipse(in: rect)
                             }
                         }
@@ -383,10 +421,13 @@ private struct MatrixPrint: View {
                     c.fill(dark, with: .color(Color(white: 0.13)))
                     c.fill(lit, with: .color((ribbonInk ?? Face.orange)))
                     c.fill(trail, with: .color(.yellow.opacity(0.14)))
-                    let glow = burst ? (success ? Face.good : Face.bad) : Color.yellow.opacity(scanning ? 0.45 : 0.13)
+                    let glow = burst ? (success ? Face.good : Face.bad) : Color.yellow.opacity(0.45)
                     c.fill(halo, with: .color(glow))
                     c.fill(beam, with: .color(Color(red: 1, green: 0.72, blue: 0.32)))
                 }
+            }
+            .overlay {
+                if idle && motion && !folded { IdleRipple().allowsHitTesting(false) }
             }
             .scaleEffect(x: folded ? 0.8 : 1, y: folded ? 0.025 : 1)
             .opacity(folded ? 0 : 1)
@@ -404,13 +445,17 @@ private struct MatrixPrint: View {
             }
             .task(id: hit) {
                 glitch = 0
-                guard motion && !success && hit != .distantPast else { return }
-                for shift: CGFloat in [3, -3] {
+                guard hit != .distantPast else { return }
+                let end = hit.addingTimeInterval(0.62)
+                for shift: CGFloat in motion && !success ? [3, -3] : [] {
                     guard !Task.isCancelled else { return }
                     glitch = shift
                     try? await Task.sleep(for: .milliseconds(17))
                 }
-                if !Task.isCancelled { glitch = 0 }
+                guard !Task.isCancelled else { return }
+                glitch = 0
+                try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow)))
+                if !Task.isCancelled { hit = .distantPast }
             }
             .onChange(of: scanning) { if scanning { scanStart = .now } }
             .onChange(of: mismatches) { old, new in
@@ -443,7 +488,7 @@ private struct Summary<Banner: View>: View {
     private func stat(_ tint: Color, _ title: String, _ kind: String) -> some View {
         let count = m.count(kind)
         return VStack(alignment: .leading, spacing: 8) {
-            RollingCount(count: count, motion: m.matrixMotion && !Theme.reduceMotion)
+            RollingCount(count: count, motion: m.panelMotion)
                 .frame(height: 28).foregroundStyle(tint)
             Text(title).font(Face.label).foregroundStyle(Face.dim)
         }.frame(minWidth: 52, alignment: .leading)
@@ -452,12 +497,12 @@ private struct Summary<Banner: View>: View {
     var body: some View {
         ZStack(alignment: .leading) {
             MatrixPrint(scanning: m.testing && m.count("progress") > 0, testing: m.testing,
-                        folded: m.foldedPrint, progress: m.progressFraction, motion: m.matrixMotion && !Theme.reduceMotion,
+                        folded: m.foldedPrint, progress: m.progressFraction, motion: m.panelMotion,
                         mismatches: m.count("mismatch"), allMatched: !m.batch.isEmpty && m.count("match") == m.batch.count)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             VStack(alignment: .leading, spacing: 0) {
                 TargetMenu().frame(maxWidth: 316, alignment: .leading)
-                MatrixWord(motion: m.matrixMotion, target: m.target)
+                MatrixWord(motion: m.panelMotion, target: m.target)
                     .frame(height: 96)
                 HStack(spacing: 20) {
                     stat(Face.good, "匹配", "match")
@@ -793,7 +838,7 @@ private struct AccountRow: View {
             }.buttonStyle(.plain).accessibilityHint("切换刷新时间与剩余时长")
             Group {
                 if isActive || result?.kind == "waiting" {
-                    ChargeCells(question: result?.question ?? 1, waiting: result?.kind == "waiting", motion: m.matrixMotion && !Theme.reduceMotion)
+                    ChargeCells(question: result?.question ?? 1, waiting: result?.kind == "waiting", motion: m.panelMotion)
                 } else {
                     HistoryTrail(rows: m.trails[account.id] ?? [], home: true) { row in
                         m.navigate(.timeline, account: account.id, event: row.id)
@@ -1117,7 +1162,7 @@ private struct DotMascot: View {
     @State private var read = Date.distantPast
     @State private var parse = Date.distantPast
     var body: some View {
-        let motion = m.matrixMotion && !Theme.reduceMotion
+        let motion = m.panelMotion
         let uncertain = m.dotError != nil || m.dotResults.contains { $0.statusKind != "match" }
         let happy = !uncertain && !m.dotResults.isEmpty
         TimelineView(.animation(minimumInterval: 1/18, paused: !motion)) { tick in
@@ -1447,7 +1492,7 @@ struct PanelContent: View {
                 .padding(.horizontal, Face.inset).padding(.vertical, 12)
                 .background(FacePlate())
                 .overlay {
-                    if let party, m.matrixMotion && !Theme.reduceMotion {
+                    if let party, m.panelMotion {
                         TimelineView(.animation(minimumInterval: 1/30)) { tick in
                             let t = tick.date.timeIntervalSince(party)
                             Canvas { ctx, size in
@@ -1487,7 +1532,7 @@ struct PanelContent: View {
         .onAppear { m.prepareDot() }
         .onChange(of: m.testing) { if m.testing { latest = false } }
         .onChange(of: m.target) { latest = false }
-        .onChange(of: m.matrixMotion) { if !m.matrixMotion { party = nil } }
+        .onChange(of: m.panelMotion) { if !m.panelMotion { party = nil } }
         .overlay(alignment:.top) {
             if m.imageCopied { Text("已复制图片").padding(9).background(graphite,in:Dial.key).foregroundStyle(green).padding(.top,12).allowsHitTesting(false) }
         }.tint(orange).foregroundStyle(.white).buttonStyle(Touch()).environment(\.colorScheme, .dark)
@@ -1528,10 +1573,10 @@ private struct Scope: View {
     let channels: Int
     let pulse: Date
     var body: some View {
-        TimelineView(.animation(minimumInterval:1/24,paused:!m.matrixMotion || Theme.reduceMotion || channels == 0)) { tick in
+        TimelineView(.animation(minimumInterval:1/24,paused:!m.panelMotion || channels == 0)) { tick in
             Canvas { ctx,size in
                 let w = size.width, h = size.height
-                let t = !m.matrixMotion || Theme.reduceMotion ? 0 : tick.date.timeIntervalSinceReferenceDate
+                let t = !m.panelMotion ? 0 : tick.date.timeIntervalSinceReferenceDate
                 let kick = t == 0 ? 0 : max(0,1-tick.date.timeIntervalSince(pulse)*2)
                 for x in stride(from:4.0,to:w,by:8) {
                     for y in stride(from:4.0,to:h,by:8) {
@@ -1572,12 +1617,12 @@ private struct SummaryBar: View {
                         m.expanded.insert(a.id)
                         m.locate = a.id
                     } label: {
-                        TimelineView(.animation(minimumInterval:0.08,paused:!m.matrixMotion || Theme.reduceMotion || kind != "progress")) { tick in
+                        TimelineView(.animation(minimumInterval:0.08,paused:!m.panelMotion || kind != "progress")) { tick in
                             Group {
                                 if mini { Circle().fill(state.1) }
                                 else { FaceSample(kind: kind).foregroundStyle(state.1) }
                             }
-                                .opacity(kind == "progress" && m.matrixMotion && !Theme.reduceMotion ? 0.7 + 0.3*sin(tick.date.timeIntervalSinceReferenceDate*5) : 1)
+                                .opacity(kind == "progress" && m.panelMotion ? 0.7 + 0.3*sin(tick.date.timeIntervalSinceReferenceDate*5) : 1)
                                 .frame(width:mini ? 6 : 10,height:mini ? 6 : 10)
                         }
                     }.buttonStyle(.plain).help(m.displayName(for:a)+" · "+state.0).accessibilityLabel(m.displayName(for:a)+" · "+state.0)
