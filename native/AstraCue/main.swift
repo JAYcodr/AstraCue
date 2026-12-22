@@ -33,6 +33,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if observatoryWindow == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: ObservatoryDashboard()))
             window.title = "Observatory · 网关观测"
+            window.appearance = NSAppearance(named: .darkAqua)
             window.isReleasedWhenClosed = false
             window.center()
             window.delegate = self
@@ -47,6 +48,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if pulseWindow == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: PulseDashboard(model: model)))
             window.title = "Pulse · 异常与每日简报"
+            window.appearance = NSAppearance(named: .darkAqua)
             window.isReleasedWhenClosed = false
             window.center()
             window.delegate = self
@@ -72,6 +74,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if orbitWindow == nil {
             let window = NSWindow(contentViewController: NSHostingController(rootView: OrbitDashboard(orbit: orbit)))
             window.title = "Orbit · 窗口与预算"
+            window.appearance = NSAppearance(named: .darkAqua)
             window.isReleasedWhenClosed = false
             window.center()
             orbitWindow = window
@@ -92,16 +95,65 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func ackOrbit(_ item: NSMenuItem) {
         if let id = item.representedObject as? String { orbit.acknowledge(id) }
     }
-    func addOrbit(_ menu: NSMenu) {
-        menu.addItem(withTitle: "Observatory · 网关观测…", action: #selector(showObservatory), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Pulse · 异常与每日简报…", action: #selector(showPulse), keyEquivalent: "").target = self
+    @objc func toggleSound() { model.sound.toggle() }
+    @objc func openPage(_ sender: NSMenuItem) {
+        guard let page = Model.Page(rawValue: sender.title) else { return }
+        model.navigate(page)
+        full()
+    }
+
+    private func toolsMenu(statusBar: Bool) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ symbol: String, _ action: Selector) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        }
+        if statusBar {
+            for page in Model.Page.allCases {
+                let icon = switch page {
+                case .accounts: "touchid"
+                case .timeline: "clock.arrow.circlepath"
+                case .dot: "person.2"
+                }
+                add(page.rawValue, icon, #selector(openPage(_:)))
+            }
+            if model.hasResults { add("复制账号检测结果", "doc.on.doc", #selector(copyResults)) }
+            menu.addItem(.separator())
+        }
+        add("异常简报…", "waveform.path.ecg", #selector(showPulse))
+        add("网关观测…", "binoculars", #selector(showObservatory))
+        add("窗口与预算…", "chart.bar", #selector(showOrbit))
+        let warmup = menu.addItem(withTitle: orbit.enabled ? "自动预热 · 已开启" : "自动预热 · 已关闭", action: nil, keyEquivalent: "")
+        warmup.image = NSImage(systemSymbolName: "flame", accessibilityDescription: nil)
+        let settings = NSMenu()
+        warmup.submenu = settings
+        settings.addItem(withTitle: "每轮消耗 3 条 Luna 6 请求", action: nil, keyEquivalent: "")
+        settings.addItem(withTitle: "今日已预留 \(orbit.budget.reserved(at: Date())) / \(orbit.budget.limit) 条", action: nil, keyEquivalent: "")
+        if orbit.enabled { settings.addItem(withTitle: orbit.status, action: nil, keyEquivalent: "") }
+        if !orbit.lastEvent.isEmpty { settings.addItem(withTitle: orbit.lastEvent, action: nil, keyEquivalent: "") }
+        settings.addItem(.separator())
+        settings.addItem(withTitle: orbit.enabled ? "关闭自动预热" : "开启自动预热", action: #selector(toggleOrbit), keyEquivalent: "").target = self
+        if !orbit.risks.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: "风险暂停"))
+            addRisks(menu)
+        }
         menu.addItem(.separator())
-        let toggle = menu.addItem(withTitle: "Orbit · Luna 6 自动预热", action: #selector(toggleOrbit), keyEquivalent: "")
-        menu.addItem(withTitle: "窗口与预算…    今日已预留 \(orbit.budget.reserved(at: Date())) / \(orbit.budget.limit) 条", action: #selector(showOrbit), keyEquivalent: "").target = self
-        toggle.state = orbit.enabled ? .on : .off
-        toggle.target = self
-        menu.addItem(withTitle: orbit.enabled ? orbit.status : "每个窗口 3 条 Luna 6 请求，会消耗额度", action: nil, keyEquivalent: "")
-        if !orbit.lastEvent.isEmpty { menu.addItem(withTitle: orbit.lastEvent, action: nil, keyEquivalent: "") }
+        add("贴顶快览", "rectangle.compress.vertical", #selector(mini))
+        let sound = menu.addItem(withTitle: "提示音", action: #selector(toggleSound), keyEquivalent: "")
+        sound.target = self
+        sound.state = model.sound ? .on : .off
+        if statusBar {
+            menu.addItem(.separator())
+            addUpdates(menu)
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "退出 AstraCue", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        }
+        return menu
+    }
+
+    private func addRisks(_ menu: NSMenu) {
         for id in orbit.risks {
             let entry = menu.addItem(withTitle: "⚠ " + orbit.name(id) + " · 已暂停", action: nil, keyEquivalent: "")
             let sub = NSMenu()
@@ -175,10 +227,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.hide()
         }
         model.orbitOn = orbit.enabled
-        model.orbitMenu = { [weak self] in
+        model.toolsMenu = { [weak self] in
             guard let self else { return }
-            let menu = NSMenu()
-            self.addOrbit(menu)
+            let menu = self.toolsMenu(statusBar: false)
             menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
         }
         orbit.showPanel = { [weak self] in self?.model.lab = 0; self?.full() }
@@ -187,6 +238,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.model.orbitRisks = self.orbit.records.compactMapValues(\.risk)
             self.notch.sync()
         }
+        model.refreshQuotas = { [weak self] in self?.orbit.refreshOnly() }
         model.beforeCheck = { [weak self] in self?.orbit.manualWillStart() }
         model.finishedCheck = { [weak self] in self?.orbit.manual($0) }
         NotificationCenter.default.addObserver(self, selector: #selector(movedScreen), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -203,19 +255,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func toggle() {
         if NSApp.currentEvent?.type == .rightMouseUp {
-            let menu = NSMenu()
-            menu.addItem(withTitle: "账号面板", action: #selector(full), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "贴顶快览", action: #selector(mini), keyEquivalent: "").target = self
-            if model.hasResults {
-                menu.addItem(withTitle: "复制已测结果", action: #selector(copyResults), keyEquivalent: "").target = self
-            }
-            menu.addItem(.separator())
-            addOrbit(menu)
-            menu.addItem(.separator())
-            addUpdates(menu)
-            menu.addItem(.separator())
-            menu.addItem(withTitle: "退出 AstraCue", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-            item.menu = menu
+            item.menu = toolsMenu(statusBar: true)
             item.button?.performClick(nil)
             item.menu = nil
         } else if panel.isVisible { hide() } else { show() }
@@ -232,8 +272,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             saved.map { screen.visibleFrame.contains($0) } ?? false
         } ?? item.button?.window?.screen ?? NSScreen.main
         guard let visible = screen?.visibleFrame else { return }
-        let width = min(visible.width - 20, compact ? 422 : 388)
-        let height = min(visible.height - 18, compact ? 84 : 668)
+        let width = min(visible.width - 20, compact ? 422 : 596)
+        let height = min(visible.height - 18, compact ? 84 : 760)
         let defaultOrigin = NSPoint(
             x: compact ? visible.midX - width/2 : visible.maxX - width - 12,
             y: visible.maxY - height - (compact ? 0 : 10)
@@ -265,7 +305,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             renderedCompact = compact
         }
         if panel.frame != rect { panel.setFrame(rect, display: true) }
-        panel.alphaValue = Theme.reduceMotion ? 1 : 0
+        if !panel.isVisible { panel.alphaValue = Theme.reduceMotion ? 1 : 0 }
         panel.becomesKeyOnlyIfNeeded = true
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup {
@@ -273,14 +313,28 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             panel.animator().alphaValue = 1
         }
         model.revealTick += 1
+        quotaPolling?.cancel()
+        if !compact {
+            quotaPolling = Task { [weak self] in
+                while !Task.isCancelled {
+                    guard let app = self, app.panel.isVisible else { return }
+                    if app.model.imported && !app.model.busy && app.model.page == .accounts {
+                        app.orbit.refreshOnly(cached: true)
+                    }
+                    try? await Task.sleep(for: .seconds(60))
+                }
+            }
+        }
     }
 
+    private var quotaPolling: Task<Void, Never>?
     func hide() {
+        quotaPolling?.cancel()
         HoverHelp.shared.dismiss()
         revision += 1
         let stamp = revision
         NSAnimationContext.runAnimationGroup {
-            $0.duration = Theme.reduceMotion ? 0 : 0.18
+            $0.duration = Theme.reduceMotion ? 0 : 0.12
             panel.animator().alphaValue = 0
         } completionHandler: { [weak self] in
             Task { @MainActor in

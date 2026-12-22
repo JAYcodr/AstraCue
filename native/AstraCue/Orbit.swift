@@ -11,6 +11,32 @@ struct OrbitSlot: Codable {
     var estimated: Bool? = nil
 }
 
+
+struct PanelQuota: Equatable {
+    let end: Date?
+    let estimated: Bool
+    let remaining: Double?
+    let stale: Bool
+    let synced: Date
+
+    init(_ slot: OrbitSlot, record: OrbitRecord, date: Date) {
+        synced = date
+        let valid = slot.skip == nil || slot.skip == "week" || slot.skip == "window"
+        let window = slot.window(record, now: date.timeIntervalSince1970)
+        end = valid && window.end > 0 && window.end.isFinite ? Date(timeIntervalSince1970: window.end) : nil
+        estimated = !window.confirmed
+        stale = slot.stale
+        if valid, let used = slot.weekUsed, used.isFinite, used >= 0 {
+            remaining = max(0, 100 - used)
+        } else { remaining = nil }
+    }
+
+    func next(at date: Date) -> Date? {
+        guard let end, end > date else { return nil }
+        return end
+    }
+}
+
 struct OrbitRecord: Codable {
     var last = 0.0
     var heldUntil = 0.0
@@ -95,12 +121,12 @@ struct OrbitBudget {
         }
         objectWillChange.send()
     }
-    func refreshOnly() {
+    func refreshOnly(cached: Bool = false) {
         guard !enabled, !reading, !working else { return }
         reading = true
         task = Task {
             defer { reading = false }
-            await tick(preview: true)
+            await tick(preview: true, cached: cached)
         }
     }
 
@@ -127,7 +153,11 @@ struct OrbitBudget {
         records = (try? JSONDecoder().decode([String:OrbitRecord].self, from: defaults.data(forKey: "orbit.records") ?? Data())) ?? [:]
     }
     func name(_ id: String) -> String { model.alias(id) }
+    private func publishQuotas() {
+        if let synced { model.receiveQuotas(slots, records: records, at: synced) }
+    }
     private func save() {
+        publishQuotas()
         defaults.set(try? JSONEncoder().encode(records), forKey: "orbit.records")
         changed?()
     }
@@ -153,9 +183,7 @@ struct OrbitBudget {
         }
     }
     func review(_ id: String, test: Bool) {
-        model.showDot = false
-        model.timelineOpen = false
-        model.lab = 0
+        model.navigate(.accounts)
         showPanel?()
         guard !model.busy else { model.error = "请在当前任务完成后再复检"; return }
         guard let a = model.accounts.first(where: { $0.id == id }) else {
@@ -244,15 +272,16 @@ struct OrbitBudget {
         throw CocoaError(.fileReadUnknown)
     }
 
-    private func tick(preview: Bool = false) async {
+    private func tick(preview: Bool = false, cached: Bool = false) async {
         do {
-            let fresh = preview || Date().timeIntervalSince(lastFresh) >= 600
+            let fresh = !cached && (preview || Date().timeIntervalSince(lastFresh) >= 600)
             let snapshot = try await send("orbit", fresh: fresh)
             guard snapshot.kind == "orbit" else { status = "等待 Magpie 额度同步"; return }
             if fresh { lastFresh = Date() }
             guard !Task.isCancelled else { return }
             slots = snapshot.pool ?? []
             synced = Date()
+            publishQuotas()
             for slot in slots { _ = name(slot.id) }
             if preview { status = "未开启 · 仅查看额度"; return }
             var updated = false
@@ -344,11 +373,8 @@ struct OrbitDashboard: View {
             let used = budget.reserved(at: date)
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Image(systemName: "circle.dotted.circle").font(.title).foregroundStyle(.teal)
-                    VStack(alignment: .leading) {
-                        Text("Orbit  /  Luna 6").font(.title3.bold())
-                        Text(orbit.status).foregroundStyle(.secondary)
-                    }
+                    DashboardTitle(title: "窗口与预算", symbol: .bars)
+                    Text(orbit.status).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(orbit.status)
                     Spacer()
                     if !orbit.enabled {
                         Button("仅读取额度") { orbit.refreshOnly() }.disabled(orbit.reading)
@@ -364,10 +390,10 @@ struct OrbitDashboard: View {
                         Button("恢复 30 条") { orbit.setLimit(30) }
                     }
                     ProgressView(value: Double(min(used, budget.limit)), total: Double(max(1, budget.limit)))
-                        .tint(budget.available(at: date) ? .teal : .orange)
-                    Text("每轮预留 3 条，复核失败或中断也计入。当地午夜清零，手动检测另计。")
+                        .progressViewStyle(MatrixMeter(tint: budget.available(at: date) ? Dial.match : Dial.orange))
+                    Text("Luna 6 每轮预留 3 条，复核失败或中断也计入。当地午夜清零，手动检测另计。")
                         .font(.callout).foregroundStyle(.secondary)
-                }.padding(14).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                }.padding(14).dashboardCard()
                 HStack {
                     Text("五小时窗口 · \(orbit.slots.count) 个账号").bold()
                     Spacer()
@@ -388,7 +414,7 @@ struct OrbitDashboard: View {
                     }
                 }
             }.monospacedDigit().padding(20).frame(width: 536, height: 560)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .dashboard()
         }
     }
 
@@ -414,7 +440,8 @@ struct OrbitDashboard: View {
                 let end = Date(timeIntervalSince1970: window.end)
                 HStack {
                     Text(end.addingTimeInterval(-OrbitPlan.period), style: .time)
-                    ProgressView(value: min(1, max(0, 1 - (window.end - now) / OrbitPlan.period))).tint(color)
+                    ProgressView(value: min(1, max(0, 1 - (window.end - now) / OrbitPlan.period)))
+                        .progressViewStyle(MatrixMeter(tint: color))
                     Text(window.confirmed ? "确认" : "估算").foregroundStyle(color)
                     Text((Calendar.current.isDate(end, inSameDayAs: date) ? "" : "明日 ") +
                         end.formatted(date: .omitted, time: .shortened))
@@ -423,5 +450,25 @@ struct OrbitDashboard: View {
             Text("五小时剩余  \(remaining(slot.fiveUsed))     ·     七天剩余  \(remaining(slot.weekUsed))")
                 .foregroundStyle(.secondary).font(.callout)
         }.padding(.trailing, 8)
+    }
+}
+
+private struct MatrixMeter: ProgressViewStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fraction = configuration.fractionCompleted ?? 0
+        Canvas { context, size in
+            let count = max(1, Int(size.width / 7))
+            let pitch = size.width / CGFloat(count)
+            var segments = Path()
+            for index in 0..<count {
+                segments.addRect(CGRect(x: CGFloat(index)*pitch, y: 0,
+                                        width: max(0, pitch-2), height: size.height))
+            }
+            context.fill(segments, with: .color(.white.opacity(0.13)))
+            context.clip(to: Path(CGRect(x: 0, y: 0, width: size.width*fraction, height: size.height)))
+            context.fill(segments, with: .color(tint))
+        }.frame(height: 5)
     }
 }

@@ -71,7 +71,7 @@ struct PulseInbox {
 }
 
 enum PulsePeriod: String, CaseIterable {
-    case recent = "近 30 分钟", today = "今日简报", yesterday = "昨日简报"
+    case recent = "近 30 分钟", today = "今日", yesterday = "昨日"
     func range(at now: Date, calendar: Calendar = .current) -> ClosedRange<Date> {
         let start = calendar.startOfDay(for: now)
         switch self {
@@ -103,7 +103,7 @@ struct PulseDashboard: View {
         let range = period.range(at: now)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("Pulse", systemImage: "waveform.path.ecg").font(.title2.bold())
+                DashboardTitle(title: "异常简报", symbol: .pulse)
                 Spacer()
                 Button("刷新", systemImage: "arrow.clockwise") { reload() }
             }
@@ -130,7 +130,7 @@ struct PulseDashboard: View {
             Text("近 30 分钟同一模型同类异常涉及至少两个账号时提醒。重新匹配只表示指纹观测变化，Orbit 暂停仍需手动解除。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20).frame(width: 440, height: 550)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .dashboard()
         .onAppear { reload() }
         .onChange(of: period) { reload() }
         .onChange(of: model.timelineRevision) { reload() }
@@ -142,17 +142,21 @@ struct PulseDashboard: View {
         let mismatches = report.rows.filter { $0.kind == "mismatch" }.count
         return VStack(alignment: .leading, spacing: 7) {
             Text("\(report.accounts) 个独立账号 · \(report.rows.count) 个样本").font(.headline)
-            Text("匹配 \(matches)    不匹配 \(mismatches)    待确认 \(report.rows.count - matches - mismatches)")
+            HStack(spacing: 16) {
+                Text("匹配 \(matches)").foregroundStyle(Dial.match)
+                Text("不匹配 \(mismatches)").foregroundStyle(Dial.mismatch)
+                Text("待确认 \(report.rows.count - matches - mismatches)").foregroundStyle(Dial.pending)
+            }
             Text("匹配中有 \(report.rows.filter { $0.recovered }.count) 次重新匹配").foregroundStyle(.secondary)
         }.monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            .padding(14).dashboardCard()
     }
 
     private func card(_ group: PulseGroup) -> some View {
         let ids = group.accounts
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(group.id.category).bold().foregroundStyle(group.recovery ? Color.green : Color.orange)
+                Text(group.id.category).bold().foregroundStyle(Dial.resultColor(group.rows[0].kind))
                 Spacer()
                 Text("\(ids.count) 个账号 · \(group.rows.count) 个样本")
             }

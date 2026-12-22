@@ -81,12 +81,23 @@ final class Model: ObservableObject {
     @Published var testing = false
     @Published var error: String?
     @Published var imported = false
+    @Published var matrixMotion: Bool {
+        didSet { defaults.set(matrixMotion, forKey: "matrix.motion") }
+    }
     @Published var pinned = false
     @Published var revealTick = 0
     @Published var masked = false
     @Published var batch = Set<String>()
     @Published var checkedAt = [String:Date]()
     @Published var copied = false
+    enum Page: String, CaseIterable { case accounts = "检测", timeline = "时间线", dot = "子代理" }
+    var page: Page { timelineOpen ? .timeline : showDot ? .dot : .accounts }
+    func navigate(_ destination: Page, account: String? = nil) {
+        lab = 0
+        timelineAccount = account
+        timelineOpen = destination == .timeline
+        showDot = destination == .dot
+    }
     @Published var showDot = false
     @Published var dotPreset: DotPreset = .all
     @Published var dotQuestions = 2
@@ -122,7 +133,7 @@ final class Model: ObservableObject {
     private var resets = [ReferenceWritableKeyPath<Model, Bool>: Task<Void, Never>]()
     @Published var orbitRisks = [String:String]()
     var beforeCheck: (() -> Void)?
-    var orbitMenu: (() -> Void)?
+    var toolsMenu: (() -> Void)?
     var finishedCheck: ((Event) -> Void)?
     @Published var orbitOn = false
     var statusChanged: (() -> Void)?
@@ -169,6 +180,65 @@ final class Model: ObservableObject {
         if !favorites.insert(id).inserted { favorites.remove(id) }
     }
 
+    // The display order never changes request scheduling or the starred timeline directory.
+    @Published private(set) var manualIDs: [String] = []
+    @Published private(set) var quotas: [String: PanelQuota] = [:]
+    @Published private(set) var trails: [String: [String]] = [:]
+    var refreshQuotas: (() -> Void)?
+
+    func receiveQuotas(_ slots: [OrbitSlot], records: [String: OrbitRecord], at date: Date) {
+        var next = [String: PanelQuota]()
+        for slot in slots {
+            next[slot.id] = PanelQuota(slot, record: records[slot.id] ?? OrbitRecord(), date: date)
+        }
+        if next != quotas { quotas = next }
+    }
+
+    func displayAccounts(at date: Date) -> [Account] {
+        var rank = [String: Int]()
+        for (i, id) in manualIDs.enumerated() { rank[id] = i }
+        return accounts.sorted { a, b in
+            if a.off != b.off { return !a.off }
+            if !a.off {
+                if !rank.isEmpty {
+                    let x = rank[a.id] ?? Int.max, y = rank[b.id] ?? Int.max
+                    if x != y { return x < y }
+                } else {
+                    let x = quotas[a.id]?.next(at: date) ?? .distantFuture
+                    let y = quotas[b.id]?.next(at: date) ?? .distantFuture
+                    if x != y { return x < y }
+                }
+            }
+            return a.id < b.id
+        }
+    }
+
+    func setOrder(_ ids: [String]) {
+        guard !busy else { return }
+        let active = Set(accounts.filter { !$0.off }.map(\.id))
+        guard ids.isEmpty || (ids.count == active.count && Set(ids) == active) else { return }
+        // Preserve positions for temporarily missing or disabled accounts.
+        var pending = ids.makeIterator()
+        var next = [String]()
+        if !ids.isEmpty {
+            for id in manualIDs {
+                if active.contains(id) {
+                    if let moved = pending.next() { next.append(moved) }
+                } else { next.append(id) }
+            }
+            next.append(contentsOf: pending)
+        }
+        manualIDs = next
+        defaults.set(next, forKey: "matrix.order")
+    }
+
+    func moveAccount(_ id: String, to target: String, at date: Date) {
+        var ids = displayAccounts(at: date).filter { !$0.off }.map(\.id)
+        guard let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target), from != to else { return }
+        ids.insert(ids.remove(at: from), at: to)
+        setOrder(ids)
+    }
+
     var ordered: [Account] {
         accounts.filter { favorites.contains($0.id) } + accounts.filter { !favorites.contains($0.id) }
     }
@@ -193,6 +263,7 @@ final class Model: ObservableObject {
         let row = Observation(target: target, source: source, date: date, event: event, bank: bankVersion)
         do {
             try store.append(row, for: id)
+            trails[id] = Array(([event.kind] + (trails[id] ?? [])).prefix(12))
             timelineRevision += 1
             do {
                 pulseInbox.receive(try pulse(PulsePeriod.recent.range(at: date)))
@@ -223,6 +294,8 @@ final class Model: ObservableObject {
         aliases = defaults.dictionary(forKey: "aliases") as? [String:Int] ?? [:]
         favorites = Set(defaults.stringArray(forKey: "favorites") ?? [])
         self.defaults = defaults
+        matrixMotion = defaults.object(forKey: "matrix.motion") as? Bool ?? true
+        manualIDs = defaults.stringArray(forKey: "matrix.order") ?? []
         target = defaults.string(forKey: "selectedModel") ?? Self.initialModel
         let decoder = JSONDecoder()
         histories = (try? decoder.decode([String: [String: Record]].self,
@@ -452,6 +525,12 @@ final class Model: ObservableObject {
         let previous = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
         for row in rows { _ = alias(row.id) }
         accounts = rows
+        var recent = [String: [String]]()
+        for row in rows {
+            recent[row.id] = (try? store?.rows(for: row.id, limit: 12).map { $0.event.kind }) ?? []
+        }
+        trails = recent
+        if !rows.isEmpty { refreshQuotas?() }
         models = Set(rows.flatMap(\.models)).sorted()
         let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.models) })
         for (model, records) in histories {

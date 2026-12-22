@@ -4,16 +4,30 @@ import AppKit
 import CoreText
 
 enum Theme {
-    static let panelCorner: CGFloat = 28
+    static let panelCorner: CGFloat = 14
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     static var reduceTransparency: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
 }
 
 enum Dial {
     static let orange = Color(red: 0.949, green: 0.416, blue: 0.180) // #F26A2E
-    /// Controls and wells sitting on a graphite tile.
+    static let match = Color(red: 0.39, green: 0.87, blue: 0.70)
+    static let mismatch = Color(red: 1, green: 0.48, blue: 0.42)
+    static let pending = Color(red: 1, green: 0.78, blue: 0.35)
+    static func resultColor(_ kind: String) -> Color {
+        switch kind {
+        case "match": match
+        case "mismatch": mismatch
+        default: pending
+        }
+    }
+
+    static let key = RoundedRectangle(cornerRadius: 7, style: .continuous)
+    static let tray = RoundedRectangle(cornerRadius: Theme.panelCorner, style: .continuous)
+    static let accent = LinearGradient(colors: [Color(red: 1, green: 0.53, blue: 0.27), orange],
+                                       startPoint: .top, endPoint: .bottom)
     static let raised = Color.white.opacity(0.08)
-    static let mutedOnGraphite = Color(red: 0.604, green: 0.616, blue: 0.639) // #9A9DA3
+    static let mutedOnGraphite = Color(red: 0.69, green: 0.71, blue: 0.75) // #9A9DA3
     static let gap: CGFloat = 10
     /// Margin between the shell's edge and the tiles: a little wider than the gaps between tiles,
     /// so the tray reads as a frame around them rather than one more gutter.
@@ -33,15 +47,90 @@ enum Dial {
     /// The wide face is for numbers and short Latin labels only; CJK falls back to the system face.
     static func numeral(_ size: CGFloat) -> Font { .custom(face, size: size) }
 
-    // Motion tokens: every interactive spring in the app is one of these.
-    static var snap: Animation { Theme.reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.26, dampingFraction: 0.82) }
-    static var settle: Animation { Theme.reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.84) }
-    static var pop: Animation { Theme.reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.34, dampingFraction: 0.58) }
+    static var snap: Animation { .easeOut(duration: Theme.reduceMotion ? 0 : 0.14) }
+    static var page: Animation { .easeInOut(duration: Theme.reduceMotion ? 0 : 0.18) }
+    static var settle: Animation { Theme.reduceMotion ? .linear(duration: 0) : .smooth(duration: 0.26) }
+    static var pop: Animation { settle }
 
     static func registerFonts() {
         if let url = Bundle.main.url(forResource: "Michroma-Regular", withExtension: "ttf") {
             CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
         }
+    }
+}
+
+enum MatrixIcon {
+    case star, pulse, scope, bars, bot, add, check, cross, pending
+
+    var rows: [Int] {
+        switch self {
+        case .star:    [16, 16, 56, 108, 455, 108, 56, 16, 16]
+        case .pulse:   [0, 32, 32, 80, 403, 20, 8, 8, 0]
+        case .scope:   [56, 68, 130, 273, 313, 273, 130, 68, 56]
+        case .bars:    [0, 6, 6, 54, 54, 438, 438, 438, 0]
+        case .bot:     [16, 16, 254, 130, 427, 386, 186, 130, 254]
+        case .add:     [112, 136, 136, 112, 2, 231, 258, 256, 252]
+        case .check:   [0, 1, 3, 6, 268, 408, 240, 96, 0]
+        case .cross:   [0, 198, 108, 56, 16, 56, 108, 198, 0]
+        case .pending: [0, 56, 68, 4, 8, 16, 0, 16, 0]
+        }
+    }
+}
+
+struct MatrixMark: View {
+    let icon: MatrixIcon
+    var pitch: CGFloat = 2
+
+    var body: some View {
+        Canvas { context, _ in
+            var path = Path()
+            for (row, bits) in icon.rows.enumerated() {
+                for col in 0..<9 where bits & (256 >> col) != 0 {
+                    path.addEllipse(in: CGRect(x: CGFloat(col)*pitch, y: CGFloat(row)*pitch,
+                                               width: pitch*0.88, height: pitch*0.88))
+                }
+            }
+            context.fill(path, with: .foreground)
+        }.frame(width: pitch*9, height: pitch*9).accessibilityHidden(true)
+    }
+}
+
+struct MatrixGrid: View {
+    var body: some View {
+        Canvas { context, size in
+            var dots = Path()
+            for y in stride(from: 2.0, to: size.height, by: 6) {
+                for x in stride(from: 2.0, to: size.width, by: 6) {
+                    dots.addEllipse(in: CGRect(x: x, y: y, width: 1.6, height: 1.6))
+                }
+            }
+            context.fill(dots, with: .color(.white.opacity(0.075)))
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct DashboardTitle: View {
+    let title: String
+    let symbol: MatrixIcon
+
+    var body: some View {
+        HStack(spacing: 10) {
+            MatrixMark(icon: symbol, pitch: 2.5)
+                .foregroundStyle(Dial.orange).frame(width: 32, height: 32)
+                .background(Dial.orange.opacity(0.13), in: Dial.key)
+            Text(title).font(.system(size: 17, weight: .semibold))
+        }
+    }
+}
+
+extension View {
+    func dashboard() -> some View {
+        background(Dial.graphite(.dark)).tint(Dial.orange).environment(\.colorScheme, .dark)
+    }
+
+    func dashboardCard() -> some View {
+        background(MatrixGrid().opacity(0.52).background(Color.black.opacity(0.27)).clipShape(Dial.tray))
+            .overlay(Dial.tray.strokeBorder(.white.opacity(0.09)).allowsHitTesting(false))
     }
 }
 
@@ -140,18 +229,16 @@ struct DialRevealModifier: ViewModifier {
     @State private var shown = true
 
     func body(content: Content) -> some View {
-        // The panel lives on the right edge, so its tiles slide in from that edge, one after another;
-        // the window itself only fades, keeping the whole arrival on a single axis.
         content
             .opacity(shown ? 1 : 0)
-            .offset(x: shown ? 0 : 18)
+            .offset(y: shown ? 0 : -5)
             .onChange(of: model.revealTick) { _, _ in
                 guard !Theme.reduceMotion else { return }
                 var hide = Transaction()
                 hide.disablesAnimations = true
                 withTransaction(hide) { shown = false }
                 DispatchQueue.main.async {
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.9).delay(Double(order) * 0.045)) { shown = true }
+                    withAnimation(Dial.settle.delay(Double(order) * 0.018)) { shown = true }
                 }
             }
     }

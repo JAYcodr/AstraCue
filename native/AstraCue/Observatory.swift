@@ -53,7 +53,7 @@ struct ObservatoryDashboard: View {
             Text(value).font(.title2.bold()).monospacedDigit()
             Text(caption).font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
-            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+            .dashboardCard()
     }
 
     private func reading(_ value: ObservationReport.Metric, seconds: Bool = true) -> some View {
@@ -108,7 +108,7 @@ struct ObservatoryDashboard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("Observatory", systemImage: "binoculars").font(.title2.bold())
+                DashboardTitle(title: "网关观测", symbol: .scope)
                 Spacer()
                 Picker("时间范围", selection: $period) {
                     ForEach(PulsePeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -124,7 +124,7 @@ struct ObservatoryDashboard: View {
             Divider()
             Text("成功率按非取消终态计算。重试只统计明确记录多次尝试的请求。耗时和速度显示成功样本的中位数，缺失值以 — 表示。\n仅读取 ~/.config/magpie/usage.jsonl，包含经过网关的检测流量。不会发起模型请求或保存正文。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }.padding(20).frame(width: 820, height: 510)
+        }.padding(20).frame(width: 820, height: 510).dashboard()
         .onChange(of: period) { refresh = Date() }
         .task(id: refresh) {
             report = nil

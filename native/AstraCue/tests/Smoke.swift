@@ -48,26 +48,27 @@ import AppKit
         precondition(!m.dotLoading)
         let panel = CuePanel(contentRect: .zero, styleMask: [.borderless,.nonactivatingPanel], backing: .buffered, defer: false)
         panel.becomesKeyOnlyIfNeeded = true
+        panel.isMovableByWindowBackground = true
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.appearance = NSAppearance(named: .darkAqua)
-        func snapshot(_ name: String, compact: Bool = false) async throws {
-            let size = CGSize(width: compact ? 422 : 388, height: compact ? 84 : 668)
+        func snapshot(_ name: String, compact: Bool = false, source: Model? = nil) async throws {
+            let size = CGSize(width: compact ? 422 : 596, height: compact ? 84 : 760)
             let root = PanelContent(compact: compact, switchMode: {}, hide: {})
-                .environmentObject(m).frame(width: size.width,height: size.height)
+                .environmentObject(source ?? m).frame(width: size.width,height: size.height)
             let v = NSHostingView(rootView: root)
             panel.contentView = v
             panel.setContentSize(size)
             panel.setFrameOrigin(NSPoint(x: -4000,y: -4000))
             panel.makeKeyAndOrderFront(nil)
-            try await Task.sleep(for: .milliseconds(350))
+            try await Task.sleep(for: .milliseconds(540))
             v.layoutSubtreeIfNeeded()
             let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
             v.cacheDisplay(in: v.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]+"/"+name+".png"))
         }
         func click(_ x: CGFloat, _ top: CGFloat) async throws {
-            try await Task.sleep(for: .milliseconds(350))
+            try await Task.sleep(for: .milliseconds(540))
             let point = NSPoint(x: x, y: panel.frame.height - top)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
@@ -136,13 +137,44 @@ import AppKit
         HoverHelp.shared.dismiss()
         precondition(!helpPanel.isVisible)
         print("Hover anchors, passthrough and independent help panel OK")
-        try await click(201,257)
+        try await click(229, 35)
+        precondition(m.page == .timeline)
+        try await click(282, 35)
+        precondition(m.page == .dot && !m.timelineOpen)
+        try await click(183, 35)
+        precondition(m.page == .accounts && !m.showDot)
+        print("Persistent page navigation OK")
+        let clock = Date()
+        let later = OrbitSlot(id:"studio", reset:clock.timeIntervalSince1970+7300, stale:false, weekUsed:81)
+        let sooner = OrbitSlot(id:"work01", reset:clock.timeIntervalSince1970+2000, stale:false, weekUsed:18)
+        m.receiveQuotas([later, sooner], records: [:], at: clock)
+        precondition(m.displayAccounts(at:clock).first?.id == "work01")
+        precondition(m.displayAccounts(at:clock.addingTimeInterval(2100)).first?.id == "studio")
+        precondition(m.quotas["work01"]?.remaining == 82)
+        try await snapshot("matrix")
+        for (i, y) in [371,380,401,423,436,436].enumerated() {
+            let type: NSEvent.EventType = i == 0 ? .leftMouseDown : i == 5 ? .leftMouseUp : .leftMouseDragged
+            let event = NSEvent.mouseEvent(with: type, location: NSPoint(x:33,y:panel.frame.height-CGFloat(y)),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            panel.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(65))
+        }
+        precondition(m.manualIDs == ["studio","work01"], "drag order: " + m.manualIDs.joined())
+        let reopened = Model(defaults: defaults, timelinePath: path)
+        precondition(reopened.manualIDs == m.manualIDs)
+        m.receiveQuotas([sooner, later], records: [:], at: clock)
+        precondition(m.displayAccounts(at:clock).first?.id == "studio")
+        m.setOrder([])
+        precondition(m.displayAccounts(at:clock).first?.id == "work01")
+        print("Native matrix quota, expiry, drag, persistence and reset OK")
+        try await click(410,318)
         precondition(m.hasAll && m.pickedOff == 3,"unexpected selection \(m.selected)")
-        try await click(315,257)
+        try await click(527,318)
         precondition(m.picked.count == 3 && m.pickedOff == 3)
         try await snapshot("offOnly")
-        try await click(44,449)
-        try await click(44,500)
+        try await click(60,501)
+        try await click(60,564)
         precondition(m.picked.map(\.id) == ["spare"])
         try await snapshot("selected")
         m.select()
@@ -163,7 +195,7 @@ import AppKit
         let score = m.results["studio"]!
         precondition(score.topCandidates?.count == 3 && score.confidence != nil && (score.validNumbers ?? 0) > 0)
         precondition(m.results["north"]?.topCandidates?.isEmpty == true && m.results["north"]?.confidence == nil)
-        try await click(160,320)
+        try await click(160,371)
         precondition(m.expanded.contains("work01") && m.hasAll)
         try await snapshot("details")
         let savedResults = m.results
@@ -268,7 +300,7 @@ import AppKit
         let pulseView = NSHostingView(rootView: PulseDashboard(model: m))
         panel.contentView = pulseView
         panel.setContentSize(CGSize(width: 440, height: 550))
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: .milliseconds(540))
         pulseView.layoutSubtreeIfNeeded()
         let image = pulseView.bitmapImageRepForCachingDisplay(in: pulseView.bounds)!
         pulseView.cacheDisplay(in: pulseView.bounds, to: image)
@@ -315,7 +347,7 @@ import AppKit
             URL(fileURLWithPath: CommandLine.arguments[1] + "/expanded.png"))
         try await click(85,212)
         precondition(!m.dotCollapsed)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: .milliseconds(540))
         guard let editor = panel.firstResponder as? NSTextView else { fatalError("Editor did not focus") }
         editor.insertText("test", replacementRange: NSRange(location: 0, length: 0))
         precondition(m.dotInput.hasPrefix("test"))
@@ -368,6 +400,8 @@ import AppKit
         precondition(orbit.slots.count == 5 && orbit.slots.contains { $0.skip == "disabled" })
         precondition(orbit.slots.contains { $0.skip == "week" && $0.weekUsed == 100 && $0.fiveUsed == 35 && $0.reset > 0 })
         precondition(orbit.records.isEmpty && !orbit.enabled)
+        precondition(m.quotas["studio"]?.remaining == 0 && m.quotas["studio"]?.next(at: Date()) != nil)
+        precondition(m.quotas["work01"]?.remaining == 82)
         var active = OrbitSlot(id: "a", reset: now + 600, stale: false)
         precondition(active.window(OrbitRecord(), now: now).confirmed)
         active.estimated = true
@@ -387,7 +421,7 @@ import AppKit
         let dashboard = NSHostingView(rootView: OrbitDashboard(orbit: orbit))
         panel.contentView = dashboard
         panel.setContentSize(dashboard.fittingSize)
-        try await Task.sleep(for: .milliseconds(350))
+        try await Task.sleep(for: .milliseconds(540))
         let bitmap = dashboard.bitmapImageRepForCachingDisplay(in: dashboard.bounds)!
         dashboard.cacheDisplay(in: dashboard.bounds, to: bitmap)
         try bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:CommandLine.arguments[1]+"/orbit.png"))
@@ -413,6 +447,55 @@ import AppKit
         precondition(restoredOrbit.pending == ["work01"] && restoredOrbit.risks.count == 2)
         restoredOrbit.restore("work01")
         precondition(restoredOrbit.pending.isEmpty && restoredOrbit.risks == ["studio"])
+        let demo = Model(defaults: defaults, timelinePath: path + ".matrix")
+        let labels = ["Orion · 01", "Vega · 02", "Altair · 03", "Sirius · 04", "Lyra · 05", "Atlas · 06"]
+        let demoAccounts = labels.enumerated().map { i, label in
+            Account(id: "demo-\(i)", label: label, plan: "Plus", off: i >= 4, models: ["gpt-6-luna"])
+        }
+        demo.update(demoAccounts)
+        let stamp = Date()
+        var demoSlots = [OrbitSlot]()
+        for i in 0..<4 {
+            let id = demoAccounts[i].id
+            let end = stamp.addingTimeInterval(Double([138,24,263,85][i])*60)
+            demoSlots.append(OrbitSlot(id:id, reset:end.timeIntervalSince1970, stale:false,
+                                       weekUsed:[36,18,81,53][i], estimated:i == 3))
+            demo.batch.insert(id)
+            for j in 0..<12 {
+                let mismatch = (i == 2 && j > 6) || (j == 3 && i == 0)
+                let kind = mismatch ? "mismatch" : (j == 6 && i == 3 ? "unknown" : "match")
+                let event = Event(kind: kind, prediction: mismatch ? "gpt-5.6-luna" : "gpt-6-luna")
+                let time = stamp.addingTimeInterval(-Double((12-j)*3+i)*60)
+                demo.logCheck(event, id: id, target: demo.target, date: time, source: "手动")
+                demo.results[id] = event
+                demo.checkedAt[id] = time
+            }
+        }
+        demo.receiveQuotas(demoSlots, records: [:], at: stamp)
+        let automatic = ["demo-1","demo-3","demo-0","demo-2","demo-4","demo-5"]
+        precondition(demo.displayAccounts(at: stamp).map(\.id) == automatic && demo.picked.count == 4)
+        precondition(demo.quotas["demo-3"]?.estimated == true)
+        try await snapshot("Matrix-Native", source: demo)
+        demo.moveAccount("demo-2", to:"demo-1", at: stamp)
+        demo.update(demoAccounts.reversed())
+        precondition(demo.displayAccounts(at: stamp).map(\.id) == ["demo-2","demo-1","demo-3","demo-0","demo-4","demo-5"])
+        demo.setOrder([])
+        precondition(demo.displayAccounts(at: stamp).map(\.id) == automatic)
+        precondition(MatrixText.supports("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._/"))
+        precondition(!MatrixText.supports("星云"))
+        for (id, title) in [("gpt-6.3-astra", "ASTRA"), ("gpt-5.6-luna", "LUNA"),
+                            ("gpt-6.1-terra", "TERRA"), ("gpt-6.2-sol", "SOL"),
+                            ("gpt-7-nova-max", "NOVA-MAX"), ("gpt-5.4", "GPT-5.4"),
+                            ("other-model", "OTHER-MODEL"), ("gpt-7-星云", "星云")] {
+            precondition(MatrixWord.title(for: id) == title)
+        }
+        for id in ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-7-nova-max"] {
+            demo.update([Account(id: "demo-0", label: "Orion", plan: "Plus", off: false, models: [id])])
+            precondition(demo.target == id)
+            try await snapshot(MatrixWord.title(for: id), source: demo)
+        }
+        print("Dynamic model names and alphabet OK")
+        print("Four enabled accounts, estimated reset, manual order after reimport OK")
         print("Orbit cadence, three Luna probes + automatic risk, persistence, acknowledgement and recovery OK")
         print("Single account, history, off change, unsupported removal, Dot bank, collapse and Esc OK")
         print("Swift selection, off-only, all, results, refresh and cancellation OK")

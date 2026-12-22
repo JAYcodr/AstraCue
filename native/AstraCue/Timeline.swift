@@ -104,8 +104,8 @@ final class TimelineStore {
         }
     }
 
-    func rows(for account: String) throws -> [Observation] {
-        try statement("SELECT payload FROM checks WHERE account=? ORDER BY stamp DESC, rowid DESC", account: account) { stmt in
+    func rows(for account: String, limit: Int = -1) throws -> [Observation] {
+        try statement("SELECT payload FROM checks WHERE account=? ORDER BY stamp DESC, rowid DESC LIMIT \(limit)", account: account) { stmt in
             var rows = [Observation]()
             let decoder = JSONDecoder()
             while true {
@@ -148,17 +148,13 @@ struct AccountTimelineView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            HStack {
-                Button {
-                    if m.timelineAccount != nil { m.timelineAccount = nil }
-                    else { m.timelineOpen = false }
-                } label: {
-                    Image(systemName: "chevron.left").frame(width: 30, height: 30)
-                        .background(Dial.raised, in: Circle())
-                }.help("返回")
-                Text("时间线").font(.headline)
-                Spacer()
-                Button("返回检测") { m.timelineOpen = false }.foregroundStyle(Dial.orange)
+            if m.timelineAccount != nil {
+                HStack {
+                    Button { m.timelineAccount = nil } label: {
+                        Label("账号列表", systemImage: "chevron.left").foregroundStyle(Dial.orange)
+                    }
+                    Spacer()
+                }
             }
             if let warning = m.storageWarning { Text(warning).foregroundStyle(.yellow) }
             if let account = m.accounts.first(where: { $0.id == m.timelineAccount }) {
@@ -168,6 +164,7 @@ struct AccountTimelineView: View {
             }
         }
         .buttonStyle(.plain).padding(16).frame(maxHeight: .infinity, alignment: .top)
+        .animation(Dial.page, value: m.timelineAccount)
         .onAppear { reload(reset: true) }
         .onChange(of: m.timelineAccount) { reload(reset: true) }
         .onChange(of: m.timelineRevision) { reload(reset: false) }
@@ -207,10 +204,11 @@ struct AccountTimelineView: View {
                                         }
                                     }.lineLimit(1)
                                     Spacer()
+                                    MatrixTrail(kinds: m.trails[a.id] ?? [])
                                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                                 }.contentShape(Rectangle())
                             }
-                        }.padding(9).background(Dial.raised, in: RoundedRectangle(cornerRadius: 14))
+                        }.padding(9).background(Dial.raised, in: Dial.key)
                     }
                 }
             }
@@ -247,28 +245,33 @@ struct AccountTimelineView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 7) {
-                Text("匹配 \(valid.filter { $0.event.kind == "match" }.count) / \(valid.count) 次有效检测 · 待确认 \(entries.count - valid.count)")
+                HStack {
+                    Text("匹配 \(valid.filter { $0.event.kind == "match" }.count) / \(valid.count) 次有效检测 · 待确认 \(entries.count - valid.count)")
+                    Spacer()
+                    MatrixTrail(kinds: entries.prefix(12).map { $0.event.kind }, allModels: target == nil)
+                }
                 ForEach(history.episodes.keys.sorted(), id: \.self) { model in
                     if let episode = history.episodes[model] {
                         if target == nil && models.count > 1 { Text(model).fontWeight(.medium) }
                         Text("最近异常  " + episode.start.formatted())
                         Text(episode.end.map { "重新匹配  " + $0.formatted() } ?? "尚未观察到重新匹配")
-                            .foregroundStyle(episode.end == nil ? Dial.orange : Color.green)
+                            .foregroundStyle(episode.end == nil ? Dial.mismatch : Dial.match)
                     }
                 }
             }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12).background(Dial.raised, in: RoundedRectangle(cornerRadius: 14))
+                .padding(12).dashboardCard()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if entries.isEmpty { Text("该账号暂无检测记录").foregroundStyle(.secondary) }
                     ForEach(entries) { row in
                         HStack(alignment: .top, spacing: 10) {
-                            Circle().fill(row.event.kind == "match" ? Color.green : row.event.kind == "mismatch" ? Dial.orange : Color.yellow)
-                                .frame(width: 8, height: 8).padding(.top, 5)
+                            let kind = row.event.kind
+                            MatrixMark(icon: kind == "match" ? .check : kind == "mismatch" ? .cross : .pending)
+                                .foregroundStyle(Dial.resultColor(kind))
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(row.target).fontWeight(.semibold)
-                                    Text(row.title).font(.caption)
+                                    Text(row.title).font(.caption).foregroundStyle(Dial.resultColor(kind))
                                     Spacer()
                                     Text(row.source).font(.caption).foregroundStyle(.secondary)
                                 }
