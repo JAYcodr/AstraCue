@@ -229,13 +229,6 @@ struct MatrixWord: View {
     @Environment(\.ribbonInk) private var ribbonInk
     let motion: Bool
     let target: String
-    @State private var flip: Flip?
-
-    private struct Flip {
-        let from: String
-        let start = Date()
-    }
-
     private static func pitch(_ word: String) -> CGFloat {
         let cols = word.count * 6 - 1
         return cols <= 36 ? 8.8 : cols <= 52 ? 6 : cols <= 79 ? 4 : 2
@@ -249,57 +242,211 @@ struct MatrixWord: View {
         return suffix.isEmpty ? name : suffix
     }
 
+    enum Act: Int, CaseIterable {
+        case reels, flap, magnet, cat, saucer
+        var duration: Double { [1.55, 1.3, 1.65, 3.1, 2.7][rawValue] }
+        var label: String { ["机械滚轮","机场翻牌","磁力重组","像素猫","飞碟偷字"][rawValue] }
+    }
+    struct Show {
+        let act: Act
+        let from: String
+        let reverse: Bool
+        var start = Date()
+    }
+    @State private var show: Show?
+    @State private var index = 0
+    @State private var pointer: CGPoint?
+    @State private var reverse = false
+    @State private var switchFlip = false
+    let folded: Bool
+
+    private func play(_ act: Act, from: String) {
+        guard motion else { return }
+        show = Show(act: act, from: from, reverse: reverse)
+        if act == .reels { reverse.toggle() }
+    }
+
     var body: some View {
         let word = Self.title(for: target)
-        let columns = max(1, word.count * 6 - 1)
         let enabled = motion && !Theme.reduceMotion
+        let ink = ribbonInk ?? Face.orange
         Group {
-            if columns <= 159 && MatrixText.supports(word) {
-                TimelineView(.animation(minimumInterval: 1/60, paused: flip == nil || !enabled)) { tick in
-                    let phase = enabled ? flip.map { max(0, tick.date.timeIntervalSince($0.start)) / 0.35 } ?? 1 : 1
-                    let erasing = phase < 0.38
-                    let noise = phase >= 0.38 && phase < 0.51
-                    let display = erasing ? (flip?.from ?? word) : word
-                    let pitch = Self.pitch(display)
-                    let limit = Double(max(1, display.count * 6 - 1))
-                    Canvas { ctx, size in
-                        var dots = Path()
-                        let top = (size.height - 7*pitch)/2
-                        for (n,letter) in display.enumerated() {
-                            guard let glyph = MatrixText.glyphs[letter] else { continue }
-                            for x in 0..<5 {
-                                let col = n*6 + x
-                                let position = (Double(col)+0.5)/limit
-                                if erasing && position < phase/0.38 { continue }
-                                if !erasing && !noise && position > (phase-0.51)/0.49 { continue }
-                                for (y,bits) in glyph.enumerated() {
-                                    let lit = noise ? Int.random(in: 0..<5) == 0 : bits & (16 >> x) != 0
-                                    if lit {
-                                        dots.addEllipse(in: CGRect(x: CGFloat(col)*pitch, y: top+CGFloat(y)*pitch,
-                                                                   width: pitch*0.84, height: pitch*0.84))
-                                    }
-                                }
-                            }
-                        }
-                        ctx.fill(dots, with: .color((ribbonInk ?? Face.orange).opacity(noise ? 0.64 : 1)))
+            if !word.isEmpty && word.count <= 26 && MatrixText.supports(word) {
+                TimelineView(.animation(minimumInterval: 1/60, paused: show == nil || !enabled)) { tick in
+                    let current = enabled ? show : nil
+                    let age = current.map { max(0,tick.date.timeIntervalSince($0.start)) } ?? 0
+                    Canvas { c, _ in
+                        Self.draw(&c, word: word, show: current, age: age, ink: ink,
+                                  pointer: enabled ? pointer : nil, folded: folded)
                     }
-                }.frame(width: 320, height: 64)
-                    .onChange(of: word) { old, _ in
-                        flip = enabled && old.count <= 26 && MatrixText.supports(old) ? Flip(from: old) : nil
+                }
+                .frame(width: 504, height: 96)
+                .frame(width: 320, height: 96, alignment: .leading)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    if case .active(let point) = phase, enabled { pointer = point }
+                    else { pointer = nil }
+                }
+                .onTapGesture {
+                    play(Act.allCases[index], from: word)
+                    index = (index+1) % Act.allCases.count
+                }
+                .contextMenu {
+                    ForEach(Act.allCases, id: \.rawValue) { act in
+                        Button(act.label) { play(act, from: word) }.disabled(!enabled)
                     }
-                    .task(id: flip?.start) {
-                        guard flip != nil else { return }
-                        try? await Task.sleep(for: .milliseconds(370))
-                        if !Task.isCancelled { flip = nil }
-                    }
+                }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("点击轮播，右键选择动画")
             } else {
                 Text(verbatim: word).font(.system(size: 28, weight: .bold, design: .monospaced))
                     .lineLimit(2).minimumScaleFactor(0.45).truncationMode(.middle)
             }
         }
-        .foregroundStyle((ribbonInk ?? Face.orange)).frame(width: 320, height: 56, alignment: .leading)
+        .foregroundStyle(ink).frame(width: 320, height: 56, alignment: .leading)
         .accessibilityLabel(target)
+        .onChange(of: enabled) { if !enabled { show = nil; pointer = nil } }
+        .onChange(of: word) { old, _ in
+            show = nil
+            if enabled && word.count <= 26 && MatrixText.supports(word) {
+                play(switchFlip ? .flap : .reels, from: old)
+                switchFlip.toggle()
+            }
+        }
+        .task(id: show?.start) {
+            guard let run = show else { return }
+            do {
+                if run.act == .reels || run.act == .flap {
+                    for i in 0..<min(6,word.count) {
+                        let lock = (run.act == .reels ? 0.96 : 0.79) + 0.38 * Double(i)/Double(max(1,min(6,word.count)-1))
+                        try await Task.sleep(for: .seconds(max(0,lock+run.start.timeIntervalSinceNow)))
+                        try Task.checkCancellation()
+                        Sonar.shared.play([Double(760+i*82)], duration: 0.015, mechanical: true)
+                    }
+                }
+                try await Task.sleep(for: .seconds(max(0,run.act.duration+run.start.timeIntervalSinceNow)))
+                try Task.checkCancellation()
+                show = nil
+            } catch {}
+        }
     }
+
+    static func draw(_ c: inout GraphicsContext, word: String, show: Show?, age: Double,
+                     ink: Color, pointer: CGPoint?, folded: Bool) {
+        let act = show?.act
+        let letters = Array(word), old = Array(show?.from ?? word)
+        let p = pitch(word), top = 48 - 3.5*p
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        let victim = letters.count/2
+        let center = (Double(victim)*6+2.5)*p
+        func unit(_ v: Double) -> Double { min(1,max(0,v)) }
+        func ease(_ v: Double) -> Double { let a = unit(v); return a*a*(3-2*a) }
+        let lift = ease((age-0.72)/0.53) - ease((age-1.65)/0.37)
+        let catX = -28 + (Double(letters.count)*6*p+56)*age/3.1
+        let jump = sin(Double.pi*unit((age-1.15)/0.68))
+        let shipX = center + (361-center)*(1-ease(age/0.65)+ease((age-2.12)/0.58))
+        func stamp(_ rows: [Int], x: Double, y: Double, color: Color) {
+            var pixels = Path()
+            for (j,row) in rows.enumerated() {
+                for i in 0..<16 where row & (1<<i) != 0 {
+                    pixels.addRect(CGRect(x:x.rounded()+Double(i*2), y:y.rounded()+Double(j*2), width:2,height:2))
+                }
+            }
+            c.fill(pixels, with: .color(color))
+        }
+        if act == .saucer {
+            var cone = Path()
+            cone.move(to: CGPoint(x:shipX,y:15))
+            cone.addLine(to:CGPoint(x:center-3*p,y:48+3.5*p))
+            cone.addLine(to:CGPoint(x:center+3*p,y:48+3.5*p))
+            cone.closeSubpath()
+            c.fill(cone, with:.color(ink.opacity(0.16*(ease((age-0.6)*6)-ease((age-1.96)*7)))))
+        }
+        if act == .reels {
+            c.clip(to: Path(CGRect(x:0,y:top-0.5,width:320,height:p*7+1)))
+        }
+        for (n,letter) in letters.enumerated() {
+            let left = Double(n*6)*p
+            let rank = Double(show?.reverse == true ? letters.count-1-n : n)/Double(max(1,letters.count-1))
+            let start = rank*0.19
+            let t = max(0,age-start)
+            let first = n < old.count ? old[n] : " "
+            func symbol(_ k: Int, _ end: Int) -> Character {
+                if k <= 0 { return first }
+                if k >= end { return letter }
+                return alphabet[(k*11+n*7)%alphabet.count]
+            }
+            func glyph(_ ch: Character, offset: Double = 0, half: Int = 0, scale: Double = 1, alpha: Double = 1) {
+                guard let rows = MatrixText.glyphs[ch] else { return }
+                var path = Path()
+                for (j,bits) in rows.enumerated() {
+                    for i in 0..<5 where bits & (16>>i) != 0 {
+                        var x = left+(Double(i)+0.42)*p
+                        var y = top+(Double(j)+0.42)*p+offset
+                        var r = p*0.42, ry = r
+                        if half != 0 {
+                            if (y < 48) != (half < 0) { continue }
+                            y = 48+(y-48)*scale; ry *= scale
+                        } else if act == .magnet {
+                            let seed = Double((n*29+j*5+i)%23)/23
+                            let a = ease((age-seed*0.16)/0.60)-ease((age-0.8-seed*0.15)/0.65)
+                            let angle = seed*19+age*8
+                            x += ((folded ? 310 : 424)-x+cos(angle)*28)*a
+                            y += (sin(angle)*31+48-y)*a + sin(a*Double.pi)*12*cos(angle)
+                            r *= 1-0.46*a; ry = r
+                        } else if act == .saucer && n == victim {
+                            x += (center-x)*lift*0.93
+                            y += (14-y)*lift
+                            y += 4*sin(Double.pi*unit((age-2.02)/0.16))
+                            r *= 1-lift; ry = r
+                        } else if act == .cat {
+                            y += 3*ease(1-abs(x-catX)/22)*(1-jump)
+                        } else if act == nil, let pointer {
+                            let dx = x-pointer.x, dy = y-pointer.y
+                            let distance = hypot(dx,dy)
+                            let force = ease(1-distance/44)
+                            x += dx*force*0.36
+                            y += dy*force*0.36-4*force
+                        }
+                        path.addEllipse(in:CGRect(x:x-r,y:y-ry,width:r*2,height:ry*2))
+                    }
+                }
+                c.fill(path,with:.color(ink.opacity(alpha)))
+            }
+            if act == .reels {
+                let u = unit(t/(0.96+rank*0.19))
+                let end = 10+n%4
+                let position = Double(end)*(1-pow(1-u,2.2))
+                let k = Int(position)
+                let bounce = 0.075*sin(Double.pi*unit((u-0.84)/0.16))
+                for h in k...min(end,k+1) {
+                    let d = Double(h)-position-bounce
+                    glyph(symbol(h,end),offset:d*p*8,alpha:1-0.85*abs(d))
+                }
+            } else if act == .flap {
+                let u = unit(t/(0.79+rank*0.19))
+                let pos = 5*(1-pow(1-u,1.5))
+                let k = Int(pos), f = pos-Double(k)
+                let s = abs(cos(f*Double.pi))
+                if f > 0 && f < 0.5 { glyph(symbol(k+1,5),half:-1,alpha:1-s) }
+                if f >= 0.5 { glyph(symbol(k,5),half:1,alpha:1-s) }
+                glyph(symbol(f < 0.5 ? k : k+1,5),half:-1,scale:f < 0.5 ? s : 1,alpha:f < 0.5 ? 0.45+0.55*s : 1)
+                glyph(symbol(f < 0.5 ? k : k+1,5),half:1,scale:f < 0.5 ? 1 : s,alpha:f < 0.5 ? 1 : 0.45+0.55*s)
+            } else { glyph(letter) }
+        }
+        if act == .cat {
+            let step = Int(age*9)%2 == 0
+            let y = top-15+4*(1-jump)-jump*min(12,top-16)
+            stamp([0x110,0x1f0,0x1f1,0x0b3,0x1fe,0x0fc,step ? 0x84 : 0x48,step ? 0x84 : 0x48],
+                  x:catX-9,y:y,color:ink)
+            stamp([1],x:catX+5,y:y+6,color:.white)
+        } else if act == .saucer {
+            c.opacity = ease(age/0.2)-ease((age-2.5)/0.2)
+            stamp([0x70,0xf8,0x1fc,0x7ff,0x1fff,0xeee,0x3f8],x:shipX-13,y:2+sin(age*8),color:ink)
+            stamp([0x111],x:shipX-9,y:12+sin(age*8),color:.white)
+        }
+    }
+
 }
 
 private struct MatrixPrint: View {
@@ -315,6 +462,11 @@ private struct MatrixPrint: View {
     @State private var hit = Date.distantPast
     @State private var success = false
     @State private var glitch: CGFloat = 0
+    @State private var gaze: CGPoint?
+    @State private var blink = false
+    private var watching: Bool {
+        gaze != nil && motion && !testing && !folded && hit == .distantPast
+    }
     // Sample positions transcribed from the supplied 28 × 31 display.
     private static let rows = [
         0b0000000011111111110000000000,
@@ -406,6 +558,7 @@ private struct MatrixPrint: View {
                                 dark.addEllipse(in: rect.insetBy(dx: 1.5, dy: 1.5))
                                 continue
                             }
+                            if watching && hypot(Double(x)-13.5, Double(y)-15) < 8.6 { continue }
                             if burst && !success && ((8...11).contains(y) || (18...20).contains(y)) {
                                 rect.origin.x += glitch
                                 if Int(age*9) % 2 == 0 && (x+y)%3 != 0 { halo.addEllipse(in: rect); continue }
@@ -418,6 +571,23 @@ private struct MatrixPrint: View {
                             }
                         }
                     }
+                    if watching, let gaze {
+                        let dx = ((gaze.x-84)/42).rounded()*3
+                        let dy = ((gaze.y-94)/47).rounded()*3
+                        for eye in [60.0,102.0] {
+                            for i in -1...1 {
+                                for j in -2...2 where !blink || j == 0 {
+                                    if abs(i*j) == 2 { continue }
+                                    let dot = CGRect(x:eye+dx+Double(i*6),y:78+dy+Double(j*6),width:5,height:5)
+                                    if i == 0 && j == -1 { halo.addEllipse(in:dot) }
+                                    else { lit.addEllipse(in:dot) }
+                                }
+                            }
+                        }
+                        for i in -3...3 {
+                            lit.addEllipse(in:CGRect(x:81+i*6,y:110-i*i,width:5,height:5))
+                        }
+                    }
                     c.fill(dark, with: .color(Color(white: 0.13)))
                     c.fill(lit, with: .color((ribbonInk ?? Face.orange)))
                     c.fill(trail, with: .color(.yellow.opacity(0.14)))
@@ -427,7 +597,7 @@ private struct MatrixPrint: View {
                 }
             }
             .overlay {
-                if idle && motion && !folded { IdleRipple().allowsHitTesting(false) }
+                if idle && motion && !folded && !watching { IdleRipple().allowsHitTesting(false) }
             }
             .scaleEffect(x: folded ? 0.8 : 1, y: folded ? 0.025 : 1)
             .opacity(folded ? 0 : 1)
@@ -439,6 +609,24 @@ private struct MatrixPrint: View {
             }.opacity(folded ? 1 : 0)
         }.frame(width: 168, height: 188).accessibilityHidden(true)
             .animation(motion ? .easeInOut(duration: 0.23) : nil, value: folded)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                if case .active(let point) = phase, motion { gaze = point }
+                else { gaze = nil }
+            }
+            .onChange(of: motion) { if !motion { gaze = nil } }
+            .task(id: watching) {
+                blink = false
+                guard watching else { return }
+                do {
+                    while !Task.isCancelled {
+                        try await Task.sleep(for: .seconds(2.4))
+                        blink = true
+                        try await Task.sleep(for: .milliseconds(125))
+                        blink = false
+                    }
+                } catch {}
+            }
             .onChange(of: testing) { _, active in
                 if active { scanStart = .now; hit = .distantPast }
                 else if allMatched { success = true; hit = .now }
@@ -467,17 +655,44 @@ private struct MatrixPrint: View {
 private struct RollingCount: View {
     let count: Int
     let motion: Bool
+    private struct Roll {
+        let from: Int
+        let start = Date()
+    }
+    @State private var roll: Roll?
     var body: some View {
         let pitch: CGFloat = count < 100 ? 4 : 2
         let digits = Array(String(format: "%02d", count))
-        HStack(spacing: pitch) {
-            ForEach(digits.indices, id: \.self) { i in
-                ZStack {
-                    MatrixText(word: String(digits[i]), pitch: pitch)
-                        .id(digits[i])
-                        .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .move(edge: .top)))
-                }.clipped().animation(motion ? .easeOut(duration: 0.19).delay(Double(digits.count-1-i)*0.035) : nil, value: digits[i])
+        TimelineView(.animation(minimumInterval: 1/60, paused: roll == nil || !motion)) { tick in
+            let age = roll.map { tick.date.timeIntervalSince($0.start) } ?? 1
+            let old = motion ? roll?.from ?? count : count
+            HStack(spacing: pitch) {
+                ForEach(digits.indices, id: \.self) { i in
+                    let order = digits.count-1-i
+                    let divisor = Int(pow(10.0,Double(order)))
+                    let delta = count/divisor-old/divisor
+                    let steps = delta == 0 ? 0 : (abs(delta)-1)%10+1
+                    let direction = delta < 0 ? -1 : 1
+                    let u = min(1,max(0,(age-Double(order)*0.075)/0.34))
+                    let pos = Double(steps)*(1-pow(1-u,2.4))
+                    let start = old/divisor%10
+                    ZStack {
+                        ForEach(0..<2,id: \.self) { extra in
+                            let slot = Int(pos)+extra
+                            let digit = (start+direction*slot+20)%10
+                            MatrixText(word: String(digit), pitch: pitch)
+                                .offset(y: (Double(slot)-pos)*Double(direction)*7*pitch)
+                        }
+                    }.clipped()
+                }
             }
+        }
+        .onChange(of: count) { before, _ in roll = motion ? Roll(from:before) : nil }
+        .onChange(of: motion) { if !motion { roll = nil } }
+        .task(id: roll?.start) {
+            guard roll != nil else { return }
+            try? await Task.sleep(for: .milliseconds(350+75*digits.count))
+            if !Task.isCancelled { roll = nil }
         }
     }
 }
@@ -502,7 +717,7 @@ private struct Summary<Banner: View>: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             VStack(alignment: .leading, spacing: 0) {
                 TargetMenu().frame(maxWidth: 316, alignment: .leading)
-                MatrixWord(motion: m.panelMotion, target: m.target)
+                MatrixWord(motion: m.panelMotion && !m.busy && !m.testing, target: m.target, folded: m.foldedPrint)
                     .frame(height: 96)
                 HStack(spacing: 20) {
                     stat(Face.good, "匹配", "match")

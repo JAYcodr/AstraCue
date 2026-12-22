@@ -159,6 +159,30 @@ import AppKit
                 face.checkedAt[id] = now.addingTimeInterval(-Double(120*i))
             }
             try await snapshot("Home-Terra", source: face)
+            if ProcessInfo.processInfo.environment["CUE_STAGE_FRAMES"] == "1" {
+                let output = URL(fileURLWithPath: CommandLine.arguments[1])
+                var frame = 0
+                let original = face.target
+                for act in MatrixWord.Act.allCases {
+                    try await click(130, 145)
+                    try await captureCurrent("click-" + String(act.rawValue))
+                    precondition(face.target == original && !face.testing)
+                    let show = MatrixWord.Show(act: act, from: "TERRA", reverse: false)
+                    for i in 0...Int(act.duration*60) {
+                        let age = Double(i)/60
+                        let stage = Canvas { c, _ in
+                            MatrixWord.draw(&c, word: "TERRA", show: show, age: age,
+                                            ink: Face.orange, pointer: nil, folded: false)
+                        }.frame(width: 504, height: 96)
+                        let renderer = ImageRenderer(content: stage)
+                        let bitmap = NSBitmapImageRep(cgImage: renderer.cgImage!)
+                        let file = output.appendingPathComponent(String(format: "%03d.png", frame))
+                        try bitmap.representation(using: .png, properties: [:])!.write(to: file)
+                        frame += 1
+                    }
+                }
+                return
+            }
             let before = face.selected
             try await click(140, 350)
             precondition(face.expanded.contains(ids[0]) && face.selected == before)
@@ -387,6 +411,18 @@ import AppKit
         precondition(single.ticket.card.ticketRows?.count == 1 && !single.ticket.card.lines.joined().contains("@"))
         let board = NSPasteboard.withUniqueName()
         precondition(single.copy(to:board) && board.data(forType:.png) == single.png && single.png != nil)
+        var styled = single.ticket
+        styled.stock = .iris
+        let purple = ReceiptPreview(styled,scope:single.scope)
+        precondition(purple.png != nil && purple.png != single.png)
+        m.ticketPreview = purple
+        try await captureCurrent("receipt-iris")
+        styled.detached = true
+        let voucher = ReceiptPreview(styled,scope:single.scope)
+        precondition(voucher.image!.height < purple.image!.height && voucher.ticket.number == single.ticket.number)
+        precondition(voucher.copy(to:board) && board.data(forType:.png) == voucher.png)
+        m.ticketPreview = voucher
+        try await captureCurrent("receipt-voucher")
         board.releaseGlobally()
         try await click(34,34)
         precondition(m.ticketPreview == nil && m.selected == beforePrinting && m.hasAll && !m.busy)

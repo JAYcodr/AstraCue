@@ -89,7 +89,7 @@ struct Ranch: View {
                             Spacer(minLength: 1)
                             Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? (ribbonInk ?? Face.orange) : Face.dim)
                         }
-                        PetSprite(state: state, feeding: feeding, motion: m.panelMotion)
+                        PetSprite(state: state, feeding: feeding, motion: m.panelMotion, selected: selected, seed: a.id.utf8.reduce(0) { ($0 * 31 + Int($1)) % 32 })
                         Text(feeding ? "★ 预热中" : state.rawValue).foregroundStyle(feeding ? Face.wait : state.tint)
                         HStack(spacing: 2) {
                             ForEach(0..<10, id: \.self) { i in
@@ -143,23 +143,77 @@ enum PetState: String {
 struct PetSprite: View {
     let state: PetState
     let feeding, motion: Bool
+    let selected: Bool
+    let seed: Int
+    @State private var hovered = false
+    @State private var hops = 0
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: feeding ? 0.1 : 0.55, paused: !motion)) { tick in
-            let t = motion ? tick.date.timeIntervalSinceReferenceDate : 0
-            Canvas { ctx, size in
-                for (y, row) in state.pixels.enumerated() {
-                    for x in 0..<9 where row & (1 << x) != 0 {
-                        let dy = state == .asleep ? 0 : Int(t*2)%2
-                        let rect = CGRect(x: x*4+9, y: (y+dy)*4+2, width: 3, height: 3)
-                        ctx.fill(Path(rect), with: .color(state.tint))
+        TimelineView(.animation(minimumInterval: feeding || hovered ? 0.1 : 0.25, paused: !motion)) { tick in
+            let time = motion ? tick.date.timeIntervalSinceReferenceDate : 0
+            let beat = motion ? (Int(time * 4) + seed) % 32 : 0
+            let phase = beat % 8
+            let curious = hovered && motion && state != .asleep
+            let ink = state.tint
+            let accent = ribbon ?? Face.orange
+            Canvas { ctx, _ in
+                func stamp(_ rows: [Int], _ left: Int, _ top: Int, _ color: Color, pitch: Int = 2) {
+                    for (y, row) in rows.enumerated() {
+                        for x in 0..<9 where row & (1 << x) != 0 {
+                            let rect = CGRect(x: left+x*pitch, y: top+y*pitch, width: pitch == 4 ? 3 : pitch, height: pitch == 4 ? 3 : pitch)
+                            ctx.fill(Path(rect), with: .color(color))
+                        }
                     }
                 }
+                var rows = state.pixels
+                var x = 17, y = 5
+                switch state {
+                case .fit:
+                    y -= [0,0,0,0,0,4,2,0][phase]
+                    if phase == 5 { rows[8] = 387; rows[0] = 130 }
+                case .idle:
+                    if phase >= 4 { rows[0] = phase < 6 ? 8 : 32 }
+                    if beat == 11 || beat == 25 { rows[4] = 511 }
+                case .alien:
+                    if phase == 2 || phase == 4 { rows[0] = 130; rows[1] = 68 }
+                    if phase == 3 { x += 2 }
+                case .asleep:
+                    if phase >= 4 { rows[3] = 0; rows[4] = 124 }
+                    stamp([7,4,2,1,7], 51+phase, 15-phase*2, ink.opacity(1-Double(phase)/9))
+                case .tired:
+                    if motion {
+                        rows.replaceSubrange(0...2, with: [0,0,0])
+                        stamp([14,31,21,31,31,21], 29+Int(3*sin(Double(phase))), 10-phase, ink.opacity(1-Double(phase)/9))
+                    }
+                case .sick:
+                    if phase == 3 || phase == 5 { x -= 2 }
+                    if phase >= 2 && phase <= 5 { stamp([2,7,7,2], 55, 5+3*phase, Face.wait) }
+                }
+                stamp(rows, x, y, ink, pitch: 4)
                 if feeding {
-                    ctx.draw(Text("★").foregroundStyle(Face.wait), at: CGPoint(x: 45, y: 6 + (t*22).truncatingRemainder(dividingBy: 24)))
+                    let step = Int(time*10) % 10
+                    stamp([4,4,31,4,4], 53-step, 2+step*2, Face.wait)
+                    stamp([2,7,2], 5, 24-step*2, Face.wait)
+                } else if curious {
+                    stamp([10,31,31,14,4], 53, 3+phase/3, accent)
                 }
             }
-        }.frame(width: 54, height: 42)
+        }.frame(width: 70, height: 42)
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .onChange(of: selected) { _, on in
+            if on && motion && state != .asleep { hops += 1 }
+        }
+        .keyframeAnimator(initialValue: CGFloat.zero, trigger: hops) { sprite, lift in
+            sprite.offset(y: motion ? lift : 0)
+        } keyframes: { _ in
+            LinearKeyframe(2, duration: 0.07)
+            CubicKeyframe(-6, duration: 0.13)
+            CubicKeyframe(1, duration: 0.14)
+            CubicKeyframe(0, duration: 0.08)
+        }
     }
+    @Environment(\.ribbonInk) private var ribbon
 }
 
 struct TornPaper: Shape {
@@ -271,7 +325,22 @@ private struct TicketRule: View {
     }
 }
 
+enum TicketStock: String, CaseIterable {
+    case classic = "热敏白", peach = "落日橘", mint = "薄荷绿", iris = "星云紫"
+    var dye: Color {
+        switch self {
+        case .classic: .black
+        case .peach: Color(red:0.84,green:0.24,blue:0.08)
+        case .mint: Color(red:0.01,green:0.44,blue:0.35)
+        case .iris: Color(red:0.38,green:0.24,blue:0.76)
+        }
+    }
+}
+
 struct Ticket: View {
+    var stock: TicketStock = .classic
+    var detached = false
+    private var dye: Color { stock.dye }
     let card: ReportCard
     let verdict: String
     let coupon: String
@@ -336,7 +405,7 @@ struct Ticket: View {
                 ForEach(0..<3,id: \.self) { _ in MatrixMark(icon:.star,pitch:2) }
             }
         }.padding(.horizontal,22).frame(height:126)
-            .foregroundStyle(.white).background(.black,in:Cut())
+            .foregroundStyle(.white).background(dye,in:Cut())
     }
 
     // Encode the fingerprint in alternating wide and narrow thermal bars.
@@ -355,7 +424,52 @@ struct Ticket: View {
         }.frame(height:36)
     }
 
+    // Mirror the 20 bits of the serial into a tiny collectible alien.
+    private var mascot: some View {
+        Canvas { context, _ in
+            let seed = Int(number) ?? 0
+            for y in 0..<7 {
+                let bits = y == 3 ? 5 : (seed >> (3 * y)) & 7
+                for x in 0..<5 where bits & (1 << min(x,4-x)) != 0 {
+                    context.fill(Path(CGRect(x:x*7,y:y*7,width:7,height:7)),with:.color(dye))
+                }
+            }
+        }.frame(width:35,height:49)
+    }
+
+    private var voucher: some View {
+        VStack(spacing:12) {
+            HStack(spacing:18) {
+                mascot
+                VStack(alignment:.leading,spacing:4) {
+                    Text("ASTRACUE   /   BONUS   •   " + number).font(.system(size:13,weight:.bold,design:.monospaced))
+                    Text(coupon).font(.system(size:26,weight:.black)).tracking(3)
+                }
+                Spacer()
+                MatrixText(word:"X1",pitch:3)
+            }.foregroundStyle(dye).padding(16)
+                .background(dye.opacity(0.09),in:Cut())
+                .overlay(Cut().stroke(dye,lineWidth:2))
+            if detached {
+                Text("「" + verdict + "」").font(.system(size:20,weight:.bold))
+            }
+            barcode
+            Text("AC-" + number + "    /    仅限群聊使用 · 盖章即作废").font(.system(size:14,weight:.medium,design:.monospaced))
+        }
+    }
+
     var body: some View {
+        VStack(spacing:14) {
+            if !detached {
+                details
+            }
+            voucher
+        }.font(.system(size:17,design:.monospaced)).padding(.horizontal,40).padding(.vertical,30)
+            .frame(width:560).foregroundStyle(.black).background(Color.white,in:TornPaper())
+            .environment(\.colorScheme,.light)
+    }
+
+    private var details: some View {
         VStack(spacing:14) {
             TicketRule(checker:true)
             HStack {
@@ -408,17 +522,7 @@ struct Ticket: View {
                 TicketRule()
                 Text("沿虚线撕下").font(.system(size:13))
             }
-            HStack {
-                MatrixMark(icon:.star,pitch:3)
-                Text(coupon).font(.system(size:26,weight:.black)).tracking(3)
-                Spacer()
-                MatrixText(word:"X1",pitch:3)
-            }
-            barcode
-            Text("AC-" + number + "    /    仅限群聊使用 · 盖章即作废").font(.system(size:14,weight:.medium,design:.monospaced))
-        }.font(.system(size:17,design:.monospaced)).padding(.horizontal,40).padding(.vertical,30)
-            .frame(width:560).foregroundStyle(.black).background(Color.white,in:TornPaper())
-            .environment(\.colorScheme,.light)
+        }
     }
 }
 
@@ -640,8 +744,12 @@ struct ReceiptPreview: Identifiable {
     let png: Data?
 
     @MainActor init(_ card: ReportCard, scope: ReceiptScope) {
+        self.init(Ticket(card),scope:scope)
+    }
+
+    @MainActor init(_ ticket: Ticket, scope: ReceiptScope) {
         self.scope = scope
-        ticket = Ticket(card)
+        self.ticket = ticket
         let renderer = ImageRenderer(content:ticket)
         renderer.scale = 2
         image = renderer.cgImage
@@ -661,7 +769,9 @@ extension Model {
         let id: String?
         if case .account(let key) = scope { id = key } else { id = nil }
         guard let card = reportCard(round:scope == .round,anonymous:true,accountID:id) else { return }
-        ticketPreview = ReceiptPreview(card,scope:scope)
+        var ticket = Ticket(card)
+        ticket.stock = ticketPreview?.ticket.stock ?? .classic
+        ticketPreview = ReceiptPreview(ticket,scope:scope)
     }
 }
 
@@ -702,7 +812,7 @@ struct ReceiptDesk: View {
         guard let data = receipt.png else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "AstraCue-小票-" + receipt.ticket.number + ".png"
+        panel.nameFieldStringValue = (receipt.ticket.detached ? "AstraCue-趣味券-" : "AstraCue-小票-") + receipt.ticket.number + ".png"
         panel.canCreateDirectories = true
         NSApp.activate()
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -733,6 +843,32 @@ struct ReceiptDesk: View {
                         }
                     }.accessibilityLabel("小票范围").help("选择本轮、最近或单个账号")
             }
+            HStack(spacing:6) {
+                ForEach(TicketStock.allCases,id: \.self) { stock in
+                    let chosen = receipt.ticket.stock == stock
+                    Button {
+                        guard !chosen else { return }
+                        var next = receipt.ticket
+                        next.stock = stock
+                        m.ticketPreview = ReceiptPreview(next,scope:receipt.scope)
+                    } label: {
+                        HStack(spacing:5) {
+                            Circle().fill(stock == .classic ? .white : stock.dye).frame(width:10,height:10)
+                            Text(stock.rawValue)
+                        }.font(.system(size:12,weight:.semibold)).padding(.horizontal,9).frame(height:30)
+                            .background(Face.key,in:Cut()).overlay(Cut().stroke(chosen ? ink : .clear,lineWidth:1.5))
+                    }.accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+                Spacer()
+                Button {
+                    var next = receipt.ticket
+                    next.detached.toggle()
+                    m.ticketPreview = ReceiptPreview(next,scope:receipt.scope)
+                } label: {
+                    Label(receipt.ticket.detached ? "拼回整票" : "撕下趣味券",systemImage:receipt.ticket.detached ? "receipt" : "scissors")
+                        .font(.system(size:12,weight:.bold)).foregroundStyle(ink).frame(height:30)
+                }
+            }.buttonStyle(.plain)
             ScrollView {
                 if let image = receipt.image {
                     Image(decorative:image,scale:2).resizable().scaledToFit()
@@ -744,17 +880,20 @@ struct ReceiptDesk: View {
                 }
             }.background(Face.panel,in:Cut())
             HStack {
-                Text(message.isEmpty ? "已匿名 · 仅导出白色票面" : message)
+                Text(message.isEmpty ? (receipt.ticket.detached ? "只导出趣味券" : "已匿名 · 导出整票") : message)
                     .font(.system(size:12)).foregroundStyle(Face.dim)
                 Spacer()
                 Button("再打一张") {
-                    m.ticketPreview = ReceiptPreview(receipt.ticket.card,scope:receipt.scope)
+                    var next = Ticket(receipt.ticket.card)
+                    next.stock = receipt.ticket.stock
+                    next.detached = receipt.ticket.detached
+                    m.ticketPreview = ReceiptPreview(next,scope:receipt.scope)
                 }.buttonStyle(FaceButton()).help("保留检测结果，重新抽取判词和票号")
                 Button("保存 PNG") { save() }.buttonStyle(FaceButton()).disabled(receipt.png == nil)
                 Button {
                     message = receipt.copy(to:.general) ? "已复制，可粘贴分享" : "复制失败，请重试"
                 } label: {
-                    Label("复制小票",systemImage:"doc.on.doc").font(.system(size:13,weight:.semibold))
+                    Label(receipt.ticket.detached ? "复制券" : "复制小票",systemImage:"doc.on.doc").font(.system(size:13,weight:.semibold))
                         .foregroundStyle(.black).frame(width:112,height:40).background(ink,in:Cut())
                 }.disabled(receipt.png == nil)
             }
