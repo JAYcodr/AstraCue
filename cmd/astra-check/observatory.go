@@ -53,8 +53,8 @@ func (r usageRow) speed() float64 {
 }
 
 type metric struct {
-	N      int
-	Median *float64
+	N           int
+	Median, P95 *float64
 }
 
 func summarize(v []float64) metric {
@@ -64,7 +64,9 @@ func summarize(v []float64) metric {
 	}
 	slices.Sort(v)
 	m := v[(n-1)/2]/2 + v[n/2]/2
-	return metric{n, &m}
+	// P95 uses nearest rank. Keep the existing midpoint median for P50.
+	p95 := v[n-1-n/20]
+	return metric{n, &m, &p95}
 }
 
 type summary struct {
@@ -106,15 +108,17 @@ func (b *bucket) result() summary {
 }
 
 type observation struct {
-	Total   summary
-	Models  []summary
-	Skipped int
+	Trend    [12]int
+	Failures map[string]int
+	Total    summary
+	Models   []summary
+	Skipped  int
 }
 
 func scanUsage(input io.Reader, start, end time.Time) (observation, error) {
 	var total bucket
 	groups := map[string]*bucket{}
-	report := observation{Models: []summary{}}
+	report := observation{Models: []summary{}, Failures: make(map[string]int)}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 65536), 16<<20)
 	for scanner.Scan() {
@@ -138,7 +142,28 @@ func scanUsage(input io.Reader, start, end time.Time) (observation, error) {
 			groups[name] = &bucket{summary: summary{Model: name}}
 		}
 		groups[name].add(r)
+		failed, canceled := total.Failed, total.Canceled
 		total.add(r)
+		if total.Canceled == canceled {
+			index := int(float64(r.T.Sub(start)) / float64(end.Sub(start)) * float64(len(report.Trend)))
+			report.Trend[min(index, len(report.Trend)-1)]++
+		}
+		if total.Failed > failed {
+			category := "其他错误"
+			switch {
+			case r.Status == 429:
+				category = "限流"
+			case r.Status == 529:
+				category = "过载"
+			case r.Status == 408 || r.Status == 504 || r.Status == 524:
+				category = "超时"
+			case r.Status >= 500:
+				category = "其他 5xx"
+			case r.Status >= 400:
+				category = "其他 4xx"
+			}
+			report.Failures[category]++
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return observation{}, err

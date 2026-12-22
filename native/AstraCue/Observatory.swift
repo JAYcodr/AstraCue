@@ -3,9 +3,9 @@ import SwiftUI
 struct ObservationReport: Decodable, Sendable {
     struct Metric: Decodable {
         let N: Int
-        let Median: Double?
-        func display(_ divisor: Double = 1) -> String {
-            guard let value = Median else { return "—" }
+        let Median, P95: Double?
+        func display(_ divisor: Double = 1, high: Bool = false) -> String {
+            guard let value = high ? P95 : Median else { return "—" }
             return String(format: divisor == 1 ? "%.1f" : "%.2f", value / divisor)
         }
     }
@@ -18,6 +18,8 @@ struct ObservationReport: Decodable, Sendable {
         var rate: String { count == 0 ? "—" : String(format: "%.1f%%", 100 * Double(OK) / Double(count)) }
     }
 
+    let Trend: [Int]
+    let Failures: [String:Int]
     let Total: Row
     let Models: [Row]
     let Skipped: Int
@@ -64,6 +66,7 @@ struct ObservatoryDashboard: View {
     private func reading(_ value: ObservationReport.Metric, seconds: Bool = true) -> some View {
         VStack(alignment: .trailing) {
             Text(value.display(seconds ? 1000 : 1))
+            Text(value.display(seconds ? 1000 : 1, high: true)).foregroundStyle(Face.orange)
             Text("\(value.N) 条").foregroundStyle(.secondary).font(.caption)
         }
     }
@@ -78,8 +81,25 @@ struct ObservatoryDashboard: View {
                 metric("总耗时 · 秒", all.Duration.display(1000), "\(all.Duration.N) 条有效样本")
                 metric("输出 · tok/s", all.Speed.display(), "\(all.Speed.N) 条有效样本")
             }
+            HStack(spacing: 8) {
+                Text("请求趋势").foregroundStyle(.secondary)
+                let peak = max(1, data.Trend.max() ?? 0)
+                HStack(alignment: .bottom, spacing: 3) {
+                    ForEach(data.Trend.indices, id: \.self) { index in
+                        let count = data.Trend[index]
+                        let start = range.lowerBound.addingTimeInterval(range.upperBound.timeIntervalSince(range.lowerBound) * Double(index) / Double(data.Trend.count))
+                        Rectangle().fill(count == 0 ? Face.dim : Face.orange)
+                            .frame(width: 12, height: max(1, 26 * CGFloat(count) / CGFloat(peak)))
+                            .help(start.formatted() + " 起 · \(count) 次")
+                            .accessibilityLabel(start.formatted() + " 起 \(count) 次")
+                    }
+                }.frame(height: 26, alignment: .bottom)
+                Spacer()
+                Text(data.Failures.isEmpty ? "无失败" : data.Failures.keys.sorted().map { $0 + " " + String(data.Failures[$0] ?? 0) }.joined(separator: " · "))
+                    .foregroundStyle(Face.dim)
+            }.font(.caption)
             HStack {
-                Text("按模型").font(.headline)
+                Text("按模型 · P50 / P95 / 样本数").font(.headline)
                 Spacer()
                 Text("取消 \(all.Canceled) 条 · 全文件跳过 \(data.Skipped) 条无效记录").foregroundStyle(.secondary)
             }
@@ -125,7 +145,7 @@ struct ObservatoryDashboard: View {
             else { ProgressView("正在读取本机用量日志…").frame(maxWidth: .infinity) }
             Spacer(minLength: 0)
             Divider()
-            Text("成功率按非取消终态计算。重试只统计明确记录多次尝试的请求。耗时和速度显示成功样本的中位数，缺失值以 — 表示。\n仅读取 ~/.config/magpie/usage.jsonl，包含经过网关的检测流量。不会发起模型请求或保存正文。")
+            Text("成功率按非取消终态计算。重试只统计明确记录多次尝试的请求。趋势按时段等分 12 段。上方指标取成功样本中位数，缺失值以 — 表示。\n仅读取 ~/.config/magpie/usage.jsonl，包含经过网关的检测流量。不会发起模型请求或保存正文。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20).frame(width: 820, height: 510).dashboard()
         .onChange(of: period) { refresh = Date() }

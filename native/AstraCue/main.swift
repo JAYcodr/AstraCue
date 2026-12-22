@@ -118,7 +118,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 add(page.rawValue, icon, #selector(openPage(_:)))
             }
-            if model.hasResults { add("复制账号检测结果", "doc.on.doc", #selector(copyResults)) }
+            if model.hasResults { add("复制各账号最近结果", "doc.on.doc", #selector(copyResults)) }
             menu.addItem(.separator())
         }
         add("异常简报…", "waveform.path.ecg", #selector(showPulse))
@@ -267,10 +267,45 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else if panel.isVisible { hide() } else { show() }
     }
     @objc func copyResults() { model.copySummary() }
-    @objc func mini() { compact = true; show() }
-    @objc func full() { compact = false; show() }
+    private var folding: Task<Void, Never>?
+    private var canFold: Bool {
+        panel.isVisible && model.page == .accounts && model.lab == 0 && model.matrixMotion && !Theme.reduceMotion
+    }
+
+    @objc func mini() {
+        guard !compact && canFold else { compact = true; show(); return }
+        guard folding == nil else { return }
+        model.foldedPrint = true
+        folding = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(245)) } catch { return }
+            guard let self else { return }
+            self.folding = nil
+            self.compact = true
+            self.show()
+        }
+    }
+    @objc func full() {
+        let expand = compact && canFold
+        compact = false
+        show()
+        if expand {
+            model.foldedPrint = true
+            folding = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+                self?.model.foldedPrint = false
+                self?.folding = nil
+            }
+        }
+    }
+
+    private func cancelFold() {
+        folding?.cancel()
+        folding = nil
+        model.foldedPrint = false
+    }
 
     func show() {
+        cancelFold()
         HoverHelp.shared.dismiss()
         revision += 1
         let saved = UserDefaults.standard.string(forKey: originKey).map(NSPointFromString)
@@ -304,8 +339,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if renderedCompact != compact || panel.frame.size != rect.size {
             let view = PanelContent(compact: compact, switchMode: { [weak self] in
                 guard let self else { return }
-                self.compact.toggle()
-                self.show()
+                if self.compact { self.full() } else { self.mini() }
             }, hide: { [weak self] in self?.hide() })
                 .environmentObject(model).frame(maxWidth: .infinity, maxHeight: .infinity)
             if let hosting {
@@ -343,6 +377,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var quotaPolling: Task<Void, Never>?
     func hide() {
+        cancelFold()
         quotaPolling?.cancel()
         HoverHelp.shared.dismiss()
         revision += 1

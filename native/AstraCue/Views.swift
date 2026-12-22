@@ -8,7 +8,7 @@ final class CuePanel: NSPanel {
     override func sendEvent(_ event: NSEvent) {
         if [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel].contains(event.type) { HoverHelp.shared.dismiss() }
         if event.type == .leftMouseDown {
-            Sonar.shared.play([420], duration: 0.022)
+            Sonar.shared.click()
             if let view = contentView {
                 var hit = view.hitTest(event.locationInWindow)
                 while let v = hit {
@@ -112,6 +112,7 @@ struct CuePopup: NSViewRepresentable {
 private struct FaceHeader: View {
     @EnvironmentObject var m: Model
     var hide: () -> Void
+    var celebrate: () -> Void
     private func tool<V: View>(_ icon: V, _ title: String, _ detail: String, active: Bool = false,
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -121,11 +122,12 @@ private struct FaceHeader: View {
     }
     var body: some View {
         HStack(spacing: 0) {
-            MatrixText(word: "ASTRACUE", pitch: 2.4)
+            MatrixText(word: "ASTRACUE", pitch: 2.4).contentShape(Rectangle()).onTapGesture(count: 5, perform: celebrate)
             Spacer()
             tool(Pixel(m.masked ? .hidden : .eye), m.masked ? "显示账号" : "隐藏账号", "隐藏账号名称、ID 和备注。", active: m.masked) { m.masked.toggle() }
             tool(Group { if m.matrixMotion { MatrixMark(icon: .pulse) } else { Pixel(.pause) } }, "点阵动效", "切换点亮和扫描，跟随系统减少动态效果设置。") { m.matrixMotion.toggle() }
             tool(Pixel(.pin), m.pinned ? "取消固定" : "固定面板", "固定后，点击其他应用也会保留这个小窗。", active: m.pinned) { m.pinned.toggle() }
+            Rectangle().fill(.white.opacity(0.16)).frame(width: 1, height: 14).padding(.horizontal, 6)
             ForEach(Model.Page.allCases, id: \.self) { page in
                 let active = page == m.page
                 Button { m.navigate(page) } label: {
@@ -138,7 +140,8 @@ private struct FaceHeader: View {
                                 }
                             }
                         }.padding(.horizontal, 8).contentShape(Rectangle())
-                }.accessibilityAddTraits(active ? .isSelected : [])
+                }.keyboardShortcut(page == .accounts ? "1" : page == .timeline ? "2" : "3", modifiers: .command)
+                .accessibilityAddTraits(active ? .isSelected : [])
                 .hoverHelp(page.rawValue, page == .accounts ? "选择账号和模型，运行指纹检测。" :
                     page == .timeline ? (m.storageWarning ?? "查看检测历史、收藏和备注。") : "复制题目并在本机分析子代理回复。")
             }
@@ -159,7 +162,7 @@ private struct TargetMenu: View {
             Text(models.isEmpty ? (m.imported ? "无可用模型" : "请先导入账号") : m.target)
                 .lineLimit(1).truncationMode(.middle).font(.system(size: 13, weight: .medium))
             Pixel(.down)
-        }.frame(height: 24)
+        }.padding(.horizontal, 10).frame(height: 24).background(Face.key, in: Cut())
             .overlay {
                 CuePopup(titles: titles, selected: models.firstIndex(of: m.target)) { m.choose(models[$0]) }
             }
@@ -172,8 +175,8 @@ struct MatrixText: View {
     let word: String
     let pitch: CGFloat
     var lit: Int = .max
-    private static let glyphs: [Character: [Int]] = [
-        ":": [0,6,6,0,6,6,0], "%":[25,26,2,4,8,11,19],
+    fileprivate static let glyphs: [Character: [Int]] = [
+        "?":[14,17,1,2,4,0,4], ":": [0,6,6,0,6,6,0], "%":[25,26,2,4,8,11,19],
         "0":[14,17,17,17,17,17,14], "1":[4,12,4,4,4,4,14],
         "2":[14,17,1,2,4,8,31], "3":[30,1,1,14,1,1,30],
         "4":[2,6,10,18,31,2,2], "5":[31,16,16,30,1,1,30],
@@ -223,7 +226,17 @@ struct MatrixText: View {
 struct MatrixWord: View {
     let motion: Bool
     let target: String
-    @State private var lit = 0
+    @State private var flip: Flip?
+
+    private struct Flip {
+        let from: String
+        let start = Date()
+    }
+
+    private static func pitch(_ word: String) -> CGFloat {
+        let cols = word.count * 6 - 1
+        return cols <= 36 ? 8.8 : cols <= 52 ? 6 : cols <= 79 ? 4 : 2
+    }
 
     static func title(for target: String) -> String {
         let name = target.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -236,17 +249,45 @@ struct MatrixWord: View {
     var body: some View {
         let word = Self.title(for: target)
         let columns = max(1, word.count * 6 - 1)
-        let pitch: CGFloat = columns <= 36 ? 8.8 : columns <= 52 ? 6 : columns <= 79 ? 4 : 2
+        let enabled = motion && !Theme.reduceMotion
         Group {
             if columns <= 159 && MatrixText.supports(word) {
-                MatrixText(word: word, pitch: pitch, lit: lit)
-                    .task(id: target + String(motion)) {
-                        guard motion && !Theme.reduceMotion else { lit = columns; return }
-                        for step in 0...15 {
-                            if Task.isCancelled { return }
-                            lit = columns * step / 15
-                            if step < 15 { try? await Task.sleep(for: .milliseconds(28)) }
+                TimelineView(.animation(minimumInterval: 1/60, paused: flip == nil || !enabled)) { tick in
+                    let phase = enabled ? flip.map { max(0, tick.date.timeIntervalSince($0.start)) / 0.35 } ?? 1 : 1
+                    let erasing = phase < 0.38
+                    let noise = phase >= 0.38 && phase < 0.51
+                    let display = erasing ? (flip?.from ?? word) : word
+                    let pitch = Self.pitch(display)
+                    let limit = Double(max(1, display.count * 6 - 1))
+                    Canvas { ctx, size in
+                        var dots = Path()
+                        let top = (size.height - 7*pitch)/2
+                        for (n,letter) in display.enumerated() {
+                            guard let glyph = MatrixText.glyphs[letter] else { continue }
+                            for x in 0..<5 {
+                                let col = n*6 + x
+                                let position = (Double(col)+0.5)/limit
+                                if erasing && position < phase/0.38 { continue }
+                                if !erasing && !noise && position > (phase-0.51)/0.49 { continue }
+                                for (y,bits) in glyph.enumerated() {
+                                    let lit = noise ? Int.random(in: 0..<5) == 0 : bits & (16 >> x) != 0
+                                    if lit {
+                                        dots.addEllipse(in: CGRect(x: CGFloat(col)*pitch, y: top+CGFloat(y)*pitch,
+                                                                   width: pitch*0.84, height: pitch*0.84))
+                                    }
+                                }
+                            }
                         }
+                        ctx.fill(dots, with: .color(Face.orange.opacity(noise ? 0.64 : 1)))
+                    }
+                }.frame(width: 320, height: 64)
+                    .onChange(of: word) { old, _ in
+                        flip = enabled && old.count <= 26 && MatrixText.supports(old) ? Flip(from: old) : nil
+                    }
+                    .task(id: flip?.start) {
+                        guard flip != nil else { return }
+                        try? await Task.sleep(for: .milliseconds(370))
+                        if !Task.isCancelled { flip = nil }
                     }
             } else {
                 Text(verbatim: word).font(.system(size: 28, weight: .bold, design: .monospaced))
@@ -260,6 +301,16 @@ struct MatrixWord: View {
 
 private struct MatrixPrint: View {
     let scanning: Bool
+    let testing: Bool
+    let folded: Bool
+    let progress: Double
+    let motion: Bool
+    let mismatches: Int
+    let allMatched: Bool
+    @State private var scanStart = Date.now
+    @State private var hit = Date.distantPast
+    @State private var success = false
+    @State private var glitch: CGFloat = 0
     // Sample positions transcribed from the supplied 28 × 31 display.
     private static let rows = [
         0b0000000011111111110000000000,
@@ -295,23 +346,90 @@ private struct MatrixPrint: View {
         0b0000000000000100000000000000,
     ]
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1/20, paused: !scanning)) { tick in
-            Canvas { c, _ in
-                let line = Int(tick.date.timeIntervalSinceReferenceDate * 20) % 32
-                var lit = Path(), dark = Path(), beam = Path()
-                for (y,row) in Self.rows.enumerated() {
-                    for x in 0..<28 {
-                        let rect = CGRect(x: x*6, y: y*6, width: 5, height: 5)
-                        if scanning && y == line { beam.addEllipse(in: rect) }
-                        else if row & (1 << (27-x)) != 0 && (!scanning || y < line) { lit.addEllipse(in: rect) }
-                        else { dark.addEllipse(in: rect.insetBy(dx: 1.5, dy: 1.5)) }
+        ZStack {
+            TimelineView(.animation(minimumInterval: scanning ? 1/40 : 1/15, paused: !motion || folded)) { tick in
+                Canvas { c, _ in
+                    let time = tick.date.timeIntervalSince(scanStart)
+                    let line = Int(max(0, time) * 24) % 38
+                    let age = tick.date.timeIntervalSince(hit)
+                    let burst = motion && age >= 0 && age < 0.62
+                    let radius = burst ? age * 38 : time.truncatingRemainder(dividingBy: 4) * 5
+                    var lit = Path(), dark = Path(), beam = Path(), halo = Path(), trail = Path()
+                    for (y,row) in Self.rows.enumerated() {
+                        for x in 0..<28 {
+                            var rect = CGRect(x: x*6, y: y*6, width: 5, height: 5)
+                            if motion && scanning && y == line { beam.addEllipse(in: rect); continue }
+                            guard row & (1 << (27-x)) != 0 else {
+                                dark.addEllipse(in: rect.insetBy(dx: 1.5, dy: 1.5))
+                                continue
+                            }
+                            let distance = hypot(Double(x)-13.5, Double(y)-15)
+                            if burst && !success && ((8...11).contains(y) || (18...20).contains(y)) {
+                                rect.origin.x += glitch
+                                if Int(age*9) % 2 == 0 && (x+y)%3 != 0 { halo.addEllipse(in: rect); continue }
+                            }
+                            lit.addEllipse(in: rect)
+                            if motion && scanning && !burst && (1...5).contains(line-y) {
+                                if line-y <= 2 { halo.addEllipse(in: rect) } else { trail.addEllipse(in: rect) }
+                            } else if motion && (burst ? success : !scanning) && abs(distance-radius) < 1.6 {
+                                halo.addEllipse(in: rect)
+                            }
+                        }
                     }
+                    c.fill(dark, with: .color(Color(white: 0.13)))
+                    c.fill(lit, with: .color(Face.orange))
+                    c.fill(trail, with: .color(.yellow.opacity(0.14)))
+                    let glow = burst ? (success ? Face.good : Face.bad) : Color.yellow.opacity(scanning ? 0.45 : 0.13)
+                    c.fill(halo, with: .color(glow))
+                    c.fill(beam, with: .color(Color(red: 1, green: 0.72, blue: 0.32)))
                 }
-                c.fill(dark, with: .color(Color(white: 0.13)))
-                c.fill(lit, with: .color(Face.orange))
-                c.fill(beam, with: .color(.white))
             }
+            .scaleEffect(x: folded ? 0.8 : 1, y: folded ? 0.025 : 1)
+            .opacity(folded ? 0 : 1)
+            HStack(spacing: 3) {
+                ForEach(0..<17, id: \.self) { i in
+                    Circle().fill(Double(i)/17 < progress ? Face.good : Face.orange.opacity(0.58))
+                        .frame(width: 5, height: 5)
+                }
+            }.opacity(folded ? 1 : 0)
         }.frame(width: 168, height: 188).accessibilityHidden(true)
+            .animation(motion ? .easeInOut(duration: 0.23) : nil, value: folded)
+            .onChange(of: testing) { _, active in
+                if active { scanStart = .now; hit = .distantPast }
+                else if allMatched { success = true; hit = .now }
+            }
+            .task(id: hit) {
+                glitch = 0
+                guard motion && !success && hit != .distantPast else { return }
+                for shift: CGFloat in [3, -3] {
+                    guard !Task.isCancelled else { return }
+                    glitch = shift
+                    try? await Task.sleep(for: .milliseconds(17))
+                }
+                if !Task.isCancelled { glitch = 0 }
+            }
+            .onChange(of: scanning) { if scanning { scanStart = .now } }
+            .onChange(of: mismatches) { old, new in
+                if new > old { success = false; hit = .now }
+            }
+    }
+}
+
+private struct RollingCount: View {
+    let count: Int
+    let motion: Bool
+    var body: some View {
+        let pitch: CGFloat = count < 100 ? 4 : 2
+        let digits = Array(String(format: "%02d", count))
+        HStack(spacing: pitch) {
+            ForEach(digits.indices, id: \.self) { i in
+                ZStack {
+                    MatrixText(word: String(digits[i]), pitch: pitch)
+                        .id(digits[i])
+                        .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .move(edge: .top)))
+                }.clipped().animation(motion ? .easeOut(duration: 0.19).delay(Double(digits.count-1-i)*0.035) : nil, value: digits[i])
+            }
+        }
     }
 }
 
@@ -321,7 +439,7 @@ private struct Summary<Banner: View>: View {
     private func stat(_ tint: Color, _ title: String, _ kind: String) -> some View {
         let count = m.count(kind)
         return VStack(alignment: .leading, spacing: 8) {
-            MatrixText(word: String(format: "%02d", count), pitch: count < 100 ? 4 : 2)
+            RollingCount(count: count, motion: m.matrixMotion && !Theme.reduceMotion)
                 .frame(height: 28).foregroundStyle(tint)
             Text(title).font(Face.label).foregroundStyle(Face.dim)
         }.frame(minWidth: 52, alignment: .leading)
@@ -329,7 +447,9 @@ private struct Summary<Banner: View>: View {
     }
     var body: some View {
         ZStack(alignment: .leading) {
-            MatrixPrint(scanning: m.testing && m.matrixMotion && !Theme.reduceMotion)
+            MatrixPrint(scanning: m.testing && m.count("progress") > 0, testing: m.testing,
+                        folded: m.foldedPrint, progress: m.progressFraction, motion: m.matrixMotion && !Theme.reduceMotion,
+                        mismatches: m.count("mismatch"), allMatched: !m.batch.isEmpty && m.count("match") == m.batch.count)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             VStack(alignment: .leading, spacing: 0) {
                 TargetMenu().frame(maxWidth: 316, alignment: .leading)
@@ -371,6 +491,8 @@ private struct ImportView: View {
 }
 
 private struct MatrixQuota: View {
+    @EnvironmentObject var m: Model
+    let disabled: Bool
     let quota: PanelQuota?
     let date: Date
     var body: some View {
@@ -383,10 +505,12 @@ private struct MatrixQuota: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
                 if let end {
-                    MatrixText(word: end.formatted(.dateTime.locale(Locale(identifier: "en_GB")).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)), pitch: 2)
+                    let minutes = Int(ceil(end.timeIntervalSince(date) / 60))
+                    MatrixText(word: m.countdown ? String(format: "%02d:%02d", minutes / 60, minutes % 60) : end.formatted(.dateTime.locale(Locale(identifier: "en_GB")).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)), pitch: 2)
                         .foregroundStyle(estimate ? Face.wait : Color(white: 0.9))
                 } else { Text("—") }
-                Text((tomorrow ? "明日 " : "") + (estimate && end != nil ? "5h 估算" : "5h 刷新"))
+                Text(end == nil ? (disabled ? "已停用" : quota?.missing ?? "未同步") :
+                     (m.countdown ? "剩余" : tomorrow ? "明日" : "5h") + (estimate ? " · 估算" : m.countdown ? " · 时分" : " 刷新"))
             }.frame(width: 64, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
                 if let remaining {
@@ -399,7 +523,7 @@ private struct MatrixQuota: View {
                             .frame(width: 5, height: 5)
                     }
                 }.accessibilityHidden(true)
-                Text(old && remaining != nil ? "周余 · 旧" : "周剩余")
+                Text(remaining == nil ? "周余缺失" : old ? "周余 · 旧" : "周剩余")
             }.frame(width: 72, alignment: .leading)
         }.font(.system(size: 10)).foregroundStyle(Face.dim)
         .help(quota.map { "Orbit · 上次同步 " + $0.synced.formatted(date: .abbreviated, time: .shortened) } ?? "暂无 Orbit 额度数据")
@@ -434,46 +558,54 @@ private struct FaceSample: View {
     }
 }
 
-private struct FaceTrail: View {
-    let kinds: [String]
+private struct ChargeCells: View {
+    let question: Int
+    let waiting: Bool
+    let motion: Bool
     var body: some View {
-        Canvas { c, _ in
-            for col in 0..<12 {
-                let i = 11-col
-                let kind = i < kinds.count ? kinds[i] : ""
-                let color: Color = switch kind {
-                case "match": Face.good
-                case "mismatch": Face.bad
-                case "": Color(white: 0.26)
-                default: Face.wait
+        TimelineView(.animation(minimumInterval: 1/18, paused: !motion)) { tick in
+            let phase = tick.date.timeIntervalSinceReferenceDate * (waiting ? 3.5 : 7)
+            let glow = motion ? 0.68 + 0.3 * sin(phase) : 1
+            HStack(spacing: 9) {
+                ForEach(1...3, id: \.self) { n in
+                    FaceSample(kind: "match").scaleEffect(1.35)
+                        .foregroundStyle(waiting ? Face.wait : Face.orange)
+                        .opacity(n < question ? 1 : n == question ? glow : 0.17)
                 }
-                c.fill(FaceSample.path(kind, offset: CGFloat(col*12)), with: .color(color))
             }
-        }.frame(width: 144, height: 12)
-        .help("最近 12 次，右侧最新 · 实心匹配，叉号不匹配，菱形待确认，单点无记录")
-        .accessibilityLabel("最近检测，从新到旧")
-        .accessibilityValue(kinds.isEmpty ? "无记录" : kinds.prefix(12).map { $0 == "match" ? "匹配" : $0 == "mismatch" ? "不匹配" : "待确认" }.joined(separator: "，"))
+        }.frame(height: 20).accessibilityHidden(true)
     }
 }
 
-struct MatrixTrail: View {
-    let kinds: [String]
-    var allModels = true
+struct HistoryTrail: View {
+    let rows: [Observation]
+    var home = false
+    let select: (Observation) -> Void
+
     var body: some View {
-        Canvas { ctx, _ in
-            for col in 0..<12 {
-                let i = 11-col
-                let kind = i < kinds.count ? kinds[i] : ""
-                let color = kind.isEmpty ? Color.white.opacity(0.12) : Dial.resultColor(kind)
-                for y in 0..<3 {
-                    ctx.fill(Path(ellipseIn: CGRect(x: col*6,y: y*6,width: 3,height: 3)),
-                             with: .color(color.opacity(1 - Double(i)*0.045)))
+        HStack(spacing: 0) {
+            ForEach((0..<(home ? 8 : 12)).reversed(), id: \.self) { i in
+                if i < rows.count {
+                    let row = rows[i]
+                    let hint = row.date.formatted(date: .numeric, time: .standard) + " · " + row.source + " · " + row.target + " · " + row.title
+                    Button { select(row) } label: {
+                        Canvas { ctx, _ in
+                            let tint = Dial.resultColor(row.event.kind)
+                            if home {
+                                ctx.translateBy(x: 1, y: 6)
+                                ctx.fill(FaceSample.path(row.event.kind), with: .color(tint))
+                            } else {
+                                for y in 0..<3 {
+                                    ctx.fill(Path(ellipseIn: CGRect(x: 1, y: y*6+4, width: 3, height: 3)), with: .color(tint))
+                                }
+                            }
+                        }.frame(width: home ? 12 : 6, height: 24).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(hint).accessibilityLabel(hint).accessibilityHint("定位时间线记录")
+                } else {
+                    Color.clear.frame(width: home ? 12 : 6, height: 24)
                 }
             }
-        }.frame(width: 70,height: 16)
-        .help(allModels ? "最近 12 次检测，右侧最新，含全部模型" : "当前模型最近 12 次检测，右侧最新")
-        .accessibilityLabel("最近检测，从新到旧")
-        .accessibilityValue(kinds.prefix(12).map { $0 == "match" ? "匹配" : $0 == "mismatch" ? "不匹配" : "待确认" }.joined(separator: "，"))
+        }
     }
 }
 
@@ -485,11 +617,16 @@ private struct RowCenters: PreferenceKey {
 }
 
 private struct AccountRow: View {
+    @State private var groupDraft = ""
+    @State private var editGroup = false
     @EnvironmentObject var m: Model
     let account: Account
     let date: Date
     @State private var over = false
     @State private var flash = false
+    @State private var editingName = false
+    @State private var draft = ""
+    @FocusState private var nameFocused: Bool
     var result: Event? { m.results[account.id] }
     var picked: Bool { m.selected.contains(account.id) }
     var hasDetail: Bool { ["match", "mismatch", "unknown"].contains(result?.kind) }
@@ -530,12 +667,47 @@ private struct AccountRow: View {
             }
             if result?.kind == "waiting", let deadline = result?.deadline {
                 HStack {
-                    Text("第 \(result?.question ?? 1) 题")
-                    Text(deadline, style: .timer).monospacedDigit().fixedSize()
+                    Text((result?.reason == "HTTP 529" ? "529 · 服务繁忙  " : "") + "第 \(result?.question ?? 1) 题")
+                    TimelineView(.periodic(from: .now, by: 1)) { tick in
+                        let left = max(0, Int(ceil(deadline.timeIntervalSince(tick.date))))
+                        MatrixText(word: String(format: "%02d:%02d", left / 60, left % 60), pitch: 1.85)
+                    }
                     Text("后重试 · 保留进度，可能额外消耗额度")
                     Spacer()
                     Button("立即重试") { m.retryNow(account.id) }
                 }.font(.caption).foregroundStyle(amber).padding(.horizontal, 12).padding(.bottom, 6)
+            }
+            if editingName && !m.masked {
+                HStack {
+                    TextField("本机昵称 · 留空恢复原名", text: $draft)
+                        .textFieldStyle(.plain).focused($nameFocused)
+                        .onAppear { nameFocused = true }
+                        .onSubmit { saveName() }
+                    Button("取消") { editingName = false }
+                    Button("保存") { saveName() }.foregroundStyle(Face.orange)
+                }.padding(10).background(Face.key, in: Cut())
+            }
+            if expanded {
+                HStack {
+                    Text(verbatim: m.masked ? name : account.label).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    if !m.masked {
+                        Button(m.groups[account.id] ?? "分组") {
+                            groupDraft = m.groups[account.id] ?? ""
+                            editGroup = true
+                        }.popover(isPresented: $editGroup) {
+                            VStack {
+                                TextField("本机分组 · 清空移出", text: $groupDraft)
+                                Button("保存分组") {
+                                    m.assignGroup(account.id, groupDraft)
+                                    editGroup = false
+                                }.keyboardShortcut(.defaultAction)
+                            }.padding().frame(width: 215)
+                        }
+                        Button("昵称") { editName() }
+                    }
+                    Button("时间线与备注") { m.navigate(.timeline, account: account.id) }
+                }.font(Face.label).padding(10).foregroundStyle(Face.dim)
             }
             if expanded, hasDetail, let result {
                 VStack(alignment: .leading, spacing: 6) {
@@ -562,18 +734,29 @@ private struct AccountRow: View {
         }
     }
 
+    private func editName() {
+        draft = m.nicknames[account.id] ?? ""
+        editingName = true
+    }
+
+    private func saveName() {
+        guard !m.masked else { return }
+        m.rename(account.id, to: draft)
+        editingName = false
+    }
+
     private var row: some View {
         HStack(spacing: 0) {
             Button { m.toggle(account) } label: {
                 Pixel(picked ? .tick : .empty)
-                    .font(.system(size: 17)).foregroundStyle(picked ? Face.orange : Color(white: 0.32))
+                    .foregroundStyle(picked ? Face.base : Color(white: 0.42))
+                    .frame(width: 17, height: 17)
+                    .background(picked ? Face.orange : Color.clear, in: RoundedRectangle(cornerRadius: 3))
                     .frame(width: 28, height: 52).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(m.busy || !m.supports(account)).accessibilityLabel("勾选账号 " + name).accessibilityValue(picked ? "已勾选" : "未勾选")
             Button {
                 withAnimation(Dial.snap) {
-                    if hasDetail {
-                        if expanded { m.expanded.remove(account.id) } else { m.expanded.insert(account.id) }
-                    } else { m.toggle(account) }
+                    if expanded { m.expanded.remove(account.id) } else { m.expanded.insert(account.id) }
                 }
             } label: {
                 HStack(spacing: 5) {
@@ -586,7 +769,7 @@ private struct AccountRow: View {
                                     .foregroundStyle(amber.opacity(0.92))
                                     .help("magpie 已停用，仍可勾选测试").accessibilityLabel("已停用")
                             }
-                            Text(verbatim: name).truncationMode(.middle).fontWeight(.semibold)
+                            Text(verbatim: name).truncationMode(.tail).fontWeight(.semibold)
                                 .foregroundStyle(account.off ? .white.opacity(0.88) : .white)
                         }.font(.system(size: 13))
                         HStack(spacing: 4) {
@@ -595,42 +778,55 @@ private struct AccountRow: View {
                         }.font(.system(size: 11))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    MatrixQuota(quota: account.off ? nil : m.quotas[account.id], date: date)
-                    FaceTrail(kinds: m.trails[account.id] ?? []).padding(.leading, 8)
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Text(state.0).font(Face.label).foregroundStyle(state.1)
-                            .minimumScaleFactor(0.85)
-                        if let when = m.checkedAt[account.id] {
-                            Text(Calendar.current.isDate(when, inSameDayAs: date)
-                                ? when.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
-                                : when.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
-                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(Face.dim)
-                                .help("上次检测 " + when.formatted())
-                                .accessibilityLabel("上次检测 " + when.formatted())
-                        }
-                    }.frame(width: 84, alignment: .trailing)
-                    .opacity(over && !m.busy && m.supports(account) ? 0 : 1)
+                }.frame(height: Face.rowHeight).contentShape(Rectangle())
+            }.buttonStyle(.plain).help((m.masked ? name : account.label) + " · " + subtitle)
+            Button { m.countdown.toggle() } label: {
+                MatrixQuota(disabled: account.off, quota: account.off ? nil : m.quotas[account.id], date: date)
+                    .frame(height: Face.rowHeight).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityHint("切换刷新时间与剩余时长")
+            Group {
+                if isActive || result?.kind == "waiting" {
+                    ChargeCells(question: result?.question ?? 1, waiting: result?.kind == "waiting", motion: m.matrixMotion && !Theme.reduceMotion)
+                } else {
+                    HistoryTrail(rows: m.trails[account.id] ?? [], home: true) { row in
+                        m.navigate(.timeline, account: account.id, event: row.id)
+                    }
                 }
+            }.frame(width: 94).padding(.leading, 4)
+            Button {
+                if expanded { m.expanded.remove(account.id) } else { m.expanded.insert(account.id) }
+            } label: {
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(state.0).font(Face.label).foregroundStyle(state.1)
+                        .minimumScaleFactor(0.85)
+                    if let when = m.checkedAt[account.id] {
+                        Text(Calendar.current.isDate(when, inSameDayAs: date)
+                            ? when.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+                            : when.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
+                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(Face.dim)
+                            .help("上次检测 " + when.formatted())
+                            .accessibilityLabel("上次检测 " + when.formatted())
+                    }
+                }.frame(width: 68, alignment: .trailing)
                 .lineLimit(1)
                 .padding(.trailing, 12)
                 .frame(height: Face.rowHeight)
-                .background(state.1.opacity(flash ? 0.16 : 0))
-                .background(rowTint)
                 .contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityHint(hasDetail ? (expanded ? "收起详情" : "展开详情") : "切换勾选").disabled(!hasDetail && (m.busy || !m.supports(account)))
+            }.buttonStyle(.plain).accessibilityHint(expanded ? "收起详情" : "展开详情")
+                .help((m.masked ? name : account.label) + " · " + subtitle + " · 历史含全部模型，右侧最新")
+            Button { m.testOnly(account) } label: {
+                Pixel(.play).scaleEffect(0.78)
+                    .foregroundStyle(over ? Face.orange : Face.dim)
+                    .frame(width: 28, height: 36).contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.trailing, 5)
+                .accessibilityLabel("单测 " + name).help(account.off ? "单独测试停用账号 · 预计 3 次请求" : "单独测试 · 预计 3 次请求")
+                .disabled(m.busy || !m.supports(account))
         }
-            .accessibilityValue(picked ? "已勾选" : "未勾选")
-            .help(name + (account.off ? " · 已停用，勾选可单独测试" : "") + " · " + subtitle)
-            .overlay(alignment: .trailing) {
-                if !m.busy && m.supports(account) {
-                    Button("单测") { m.testOnly(account) }
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(orange)
-                        .padding(8).background(Face.key, in: Cut()).padding(.trailing, 8)
-                        .opacity(over ? 1 : 0).offset(x: over || Theme.reduceMotion ? 0 : 4)
-                        .allowsHitTesting(over).animation(Dial.snap,value: over)
-                }
-            }
+            .lineLimit(1)
+            .background(state.1.opacity(flash ? 0.16 : 0))
+            .background(rowTint)
             .contentShape(Rectangle())
+            .onChange(of: m.masked) { if m.masked { editingName = false; draft = "" } }
             .onHover { over = $0 }
             .onChange(of: m.checkedAt[account.id]) { _, value in
                 guard let value, abs(value.timeIntervalSinceNow) < 2, m.matrixMotion, !Theme.reduceMotion else { return }
@@ -642,8 +838,11 @@ private struct AccountRow: View {
                 Button(m.favorites.contains(account.id) ? "取消收藏" : "收藏到时间线顶部") { m.favorite(account.id) }
                 Button("单独测试") { m.testOnly(account) }.disabled(m.busy || !m.supports(account))
                 Divider()
-                Button("复制账号名") { m.copy(account.label) }
-                Button("复制账号 ID") { m.copy(account.id) }
+                if !m.masked {
+                    Button("设置本机昵称…") { editName() }
+                    Button("复制账号名") { m.copy(account.label) }
+                    Button("复制账号 ID") { m.copy(account.id) }
+                }
                 Button("复制该行结果") { m.copy(m.rowText(account)) }.disabled(result == nil)
             }
     }
@@ -699,6 +898,15 @@ private struct Accounts: View {
     var body: some View {
         VStack(spacing: 4) {
             HStack(spacing: 4) {
+                if !m.masked && !m.groups.isEmpty {
+                    Menu {
+                        ForEach(Set(m.groups.values).sorted(), id: \.self) { group in
+                            Button("仅选 " + group) {
+                                m.selected = Set(m.available.filter { m.groups[$0.id] == group }.map(\.id))
+                            }
+                        }
+                    } label: { Image(systemName: "folder") }.fixedSize().accessibilityLabel("按分组选择")
+                }
                 Text("已选 \(m.picked.count)/\(m.available.count)")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
@@ -710,9 +918,9 @@ private struct Accounts: View {
                     }
                 }.help("启用账号按下次刷新时间排列，拖动左侧手柄可固定顺序")
                 if m.hasRecent {
-                    chip("仅选异常", active: !m.anomalies.isEmpty && m.selected == m.anomalies) {
+                    chip("异常 \(m.anomalies.count)", active: !m.anomalies.isEmpty && m.selected == m.anomalies) {
                         m.selected = m.anomalies
-                    }
+                    }.disabled(m.anomalies.isEmpty).opacity(m.anomalies.isEmpty ? 0.45 : 1).help("仅选不匹配或待确认的账号")
                 }
                 chip(m.hasAll ? "取消全选" : "全选", active: m.hasAll) {
                     if m.hasAll { m.selected.removeAll() } else { m.select() }
@@ -786,14 +994,15 @@ private struct FaceActions: View {
                     }
                 }.disabled(m.busy).hoverHelp("账号并发数", "最多同时检测 \(m.concurrency) 个账号。每个账号仍依次完成三道题。")
                 TimelineView(.periodic(from: .now, by: 10)) { tick in
-                    let count = m.plan(at: tick.date).count
+                    let plan = m.plan(at: tick.date)
+                    let count = plan.count
                     let disabled = !m.testing && (m.busy || count == 0)
                     Button { if m.testing { m.stop() } else { m.start(at: tick.date) } } label: {
                         HStack(spacing: 12) {
                             Pixel(m.testing ? .stop : .play)
                             Text(m.testing ? "停止测试  ·  \(m.completed)/\(m.batch.count)" :
                                 m.busy ? "正在刷新…" :
-                                "\(m.hasResults ? "复测" : "测试") \(count) 个 · 预计 \(count * 3) 次请求")
+                                m.actionTitle(plan))
                         }.foregroundStyle(.black).frame(maxWidth: .infinity).frame(height: Face.keyHeight)
                         .background(Face.orange).overlay(alignment: .bottomLeading) {
                             if m.testing {
@@ -837,7 +1046,8 @@ private struct ActionBar: View {
                     }.disabled(m.busy).hoverHelp("切换检测范围", "手动模式按勾选发送。智能跳过停用、6 小时内手动匹配和 5 分钟内过载的账号。预计次数不含重试。")
                 }
                 SwiftUI.TimelineView(.periodic(from: .now, by: 10)) { tick in
-                    let count = m.plan(at: tick.date).count
+                    let plan = m.plan(at: tick.date)
+                    let count = plan.count
                     Button { if m.testing { m.stop() } else { m.start(at: tick.date) } } label: {
                         ZStack(alignment: .leading) {
                             if m.testing {
@@ -875,6 +1085,54 @@ private struct ActionBar: View {
     }
 }
 
+private struct DotMascot: View {
+    @EnvironmentObject var m: Model
+    var dancing = false
+    @State private var read = Date.distantPast
+    @State private var parse = Date.distantPast
+    var body: some View {
+        let motion = m.matrixMotion && !Theme.reduceMotion
+        let uncertain = m.dotError != nil || m.dotResults.contains { $0.statusKind != "match" }
+        let happy = !uncertain && !m.dotResults.isEmpty
+        TimelineView(.animation(minimumInterval: 1/18, paused: !motion)) { tick in
+            let t = motion ? tick.date.timeIntervalSinceReferenceDate : 0
+            let reading = motion && tick.date.timeIntervalSince(read) < 0.35
+            let busy = !reading && (m.dotParsing || (motion && tick.date.timeIntervalSince(parse) < 0.65))
+            let question = uncertain && !busy && !reading && !dancing
+            let tilt = dancing ? sin(t*14)*15 : question ? -10 : busy || reading || !motion ? 0 : max(0, cos(t*1.1)-0.78)*sin(t*0.55+1.5)*32
+            Canvas { ctx, _ in
+                var rows = MatrixIcon.bot.rows
+                if busy {
+                    rows[0] = Int(t*10).isMultiple(of: 2) ? 56 : 16
+                    rows[6] = [146,186,254,186][Int(t*12)%4]
+                } else if reading {
+                    rows[4] = 387 | (64 >> (Int(t*18)%6))
+                } else if dancing || happy && !question {
+                    rows[4] = 427
+                    rows[5] = 470
+                    rows[6] = 146
+                    rows[7] = 186
+                } else if motion && t.truncatingRemainder(dividingBy: 4.7) < 0.15 {
+                    rows[4] = 387
+                }
+                for (y,row) in rows.enumerated() {
+                    for x in 0..<9 where row & (256 >> x) != 0 {
+                        let rect = CGRect(x: Double(x)*4.5, y: Double(y)*4.5, width: 3.9, height: 3.9)
+                        ctx.fill(Path(ellipseIn: rect), with: .color(reading && y == 4 ? .white : Face.orange))
+                    }
+                }
+            }.frame(width: 41, height: 41).rotationEffect(.degrees(tilt))
+                .offset(y: dancing ? -abs(sin(t*10))*12 : 0)
+                .overlay(alignment: .topTrailing) {
+                    if question { MatrixText(word: "?", pitch: 2.2).foregroundStyle(Face.wait).offset(x: 16, y: -3) }
+                }
+        }.frame(width: 42, height: 42).accessibilityHidden(true)
+            .onChange(of: m.dotInput) { if !m.dotInput.isEmpty { read = .now } }
+            .onChange(of: m.dotParsing) { if m.dotParsing { parse = .now } }
+            .onChange(of: m.dotResults) { if !m.dotResults.isEmpty { parse = .now } }
+    }
+}
+
 private struct DotView: View {
     @FocusState private var editing: Bool
     @EnvironmentObject var m: Model
@@ -883,7 +1141,7 @@ private struct DotView: View {
             VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 12) {
                     MatrixText(word: "DOT", pitch: 5.4).foregroundStyle(orange)
-                    MatrixMark(icon: .bot, pitch: 4.5).foregroundStyle(orange)
+                    DotMascot()
                     Spacer()
                     Rail(left: "2 题初筛", right: "3 题正式", second: Binding(get: { m.dotQuestions == 3 }, set: { m.dotQuestions = $0 ? 3 : 2 }))
                 }
@@ -1059,6 +1317,9 @@ private struct DotRow: View {
 }
 
 struct PanelContent: View {
+    @State private var latest = false
+    @State private var showSkipped = false
+    @State private var party: Date?
     @EnvironmentObject var m: Model
     var compact: Bool
     var switchMode: () -> Void
@@ -1075,6 +1336,25 @@ struct PanelContent: View {
                     Text("并发 \(m.count("progress")) · \(m.displayName(for: a))").truncationMode(.middle).help(m.displayName(for: a))
                     Text("第 \(m.results[a.id]?.question ?? 1)/3 题").fixedSize()
                 }
+            } else if m.smart && m.imported {
+                TimelineView(.periodic(from: .now, by: 10)) { tick in
+                    let skipped = m.picked.compactMap { a in
+                        m.skipReason(a, at: tick.date).map { m.displayName(for: a) + " · " + $0 }
+                    }
+                    Button("跳过 \(skipped.count) 个 · 将检测 \(m.picked.count - skipped.count) 个 ›") { showSkipped = true }
+                        .popover(isPresented: $showSkipped) {
+                            VStack(alignment: .leading) {
+                                Text("智能跳过明细").font(.headline)
+                                if skipped.isEmpty { Text("全部已选账号均可检测") }
+                                ScrollView {
+                                    VStack(alignment: .leading) {
+                                        ForEach(skipped.indices, id: \.self) { i in Text(verbatim: skipped[i]) }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }.lineLimit(nil).padding().frame(width: 330, height: 235)
+                        }
+                        .help(skipped.isEmpty ? "全部已选账号均可检测" : skipped.joined(separator: "\n"))
+                }
             } else if m.pickedOff > 0 {
                 Text("复测提醒 · 已选 \(m.pickedOff) 个停用账号").foregroundStyle(Face.wait)
             } else if let a = m.accounts.first(where: { m.batch.contains($0.id) && m.results[$0.id]?.kind == "mismatch" }) {
@@ -1087,12 +1367,24 @@ struct PanelContent: View {
             }
             Spacer(minLength: 0)
             if m.hasResults {
-                Button { m.copySummary() } label: { Pixel(m.copied ? .tick : .copy).frame(width: 24, height: 28) }
-                    .accessibilityLabel("复制已测结果").hoverHelp("复制已测结果", "复制当前模型的已测账号及检测详情。")
-                Button { m.exportCard() } label: { Pixel(.photo).frame(width: 24, height: 28) }
-                    .accessibilityLabel("复制结果图片").hoverHelp("复制结果图片", "生成当前模型的检测结果图片并复制。")
+                let canRound = m.completed > 0
+                let round = canRound && !latest
+                Button(round ? "本轮" : "最近") { latest.toggle() }
+                    .disabled(!canRound).foregroundStyle(Face.orange)
+                    .help("切换复制范围 · 本轮已完成 / 当前模型各账号最近结果")
+                Button { m.copySummary(round: round) } label: { copyIcon(.copy, m.copied) }
+                    .accessibilityLabel("复制已测结果").hoverHelp("复制已测结果", round ? "仅复制本轮已完成账号。" : "复制当前模型各账号最近结果。")
+                Button { m.exportCard(round: round) } label: { copyIcon(.photo, m.imageCopied) }
+                    .accessibilityLabel("复制结果图片").hoverHelp("复制结果图片", round ? "生成本轮已完成账号的图片。" : "生成当前模型各账号最近结果图片。")
             }
         }.lineLimit(1).font(Face.label).foregroundStyle(Face.dim)
+    }
+
+    private func copyIcon(_ icon: FaceSymbol, _ done: Bool) -> some View {
+        Pixel(done ? .tick : icon).foregroundStyle(done ? Face.good : .white)
+            .scaleEffect(done && m.matrixMotion && !Theme.reduceMotion ? 1.18 : 1)
+            .animation(m.matrixMotion && !Theme.reduceMotion ? .spring(duration: 0.22) : nil, value: done)
+            .frame(width: 25, height: 28).contentShape(Rectangle())
     }
 
     @ViewBuilder private var page: some View {
@@ -1115,16 +1407,41 @@ struct PanelContent: View {
                 Mini(open: switchMode,hide: hide)
             } else {
                 VStack(spacing: 8) {
-                    FaceHeader(hide: hide)
+                    FaceHeader(hide: hide) { if m.matrixMotion && !Theme.reduceMotion { party = .now } }
                     if m.lab != 0 { Lab() }
                     else { page.transition(.opacity) }
                 }
                 .animation(Dial.page, value: m.page)
                 .animation(Dial.page, value: m.lab)
                 .padding(.horizontal, Face.inset).padding(.vertical, 12)
-                .background(FacePlate()).clipShape(Cut())
+                .background(FacePlate())
+                .overlay {
+                    if let party, m.matrixMotion && !Theme.reduceMotion {
+                        TimelineView(.animation(minimumInterval: 1/30)) { tick in
+                            let t = tick.date.timeIntervalSince(party)
+                            Canvas { ctx, size in
+                                var ring = Path()
+                                for y in stride(from: 4.0, to: size.height, by: 8) {
+                                    for x in stride(from: 4.0, to: size.width, by: 8)
+                                        where abs(hypot(x-74,y-28)-t*810) < 24 {
+                                        ring.addEllipse(in: CGRect(x: x-1.5,y: y-1.5,width: 3,height: 3))
+                                    }
+                                }
+                                ctx.fill(ring, with: .color(Face.orange.opacity(0.55)))
+                            }
+                        }.overlay(alignment: .topLeading) {
+                            DotMascot(dancing: true).padding(.leading, 151).padding(.top, 14)
+                        }.allowsHitTesting(false).task(id: party) {
+                            try? await Task.sleep(for: .seconds(1.6))
+                            if !Task.isCancelled { self.party = nil }
+                        }
+                    }
+                }.clipShape(Cut())
             }
         }.onAppear { m.prepareDot() }
+        .onChange(of: m.testing) { if m.testing { latest = false } }
+        .onChange(of: m.target) { latest = false }
+        .onChange(of: m.matrixMotion) { if !m.matrixMotion { party = nil } }
         .overlay(alignment:.top) {
             if m.imageCopied { Text("已复制图片").padding(9).background(graphite,in:Dial.key).foregroundStyle(green).padding(.top,12).allowsHitTesting(false) }
         }.tint(orange).foregroundStyle(.white).buttonStyle(Touch()).environment(\.colorScheme, .dark)
@@ -1160,14 +1477,16 @@ private struct Rail: View {
 }
 
 private struct Scope: View {
+    @EnvironmentObject var m: Model
+    var input: Int = 0
     let channels: Int
     let pulse: Date
     var body: some View {
-        TimelineView(.animation(minimumInterval:1/24,paused:Theme.reduceMotion || channels == 0)) { tick in
+        TimelineView(.animation(minimumInterval:1/24,paused:!m.matrixMotion || Theme.reduceMotion || channels == 0)) { tick in
             Canvas { ctx,size in
                 let w = size.width, h = size.height
-                let t = Theme.reduceMotion ? 0 : tick.date.timeIntervalSinceReferenceDate
-                let kick = max(0,1-tick.date.timeIntervalSince(pulse)*2)
+                let t = !m.matrixMotion || Theme.reduceMotion ? 0 : tick.date.timeIntervalSinceReferenceDate
+                let kick = t == 0 ? 0 : max(0,1-tick.date.timeIntervalSince(pulse)*2)
                 for x in stride(from:4.0,to:w,by:8) {
                     for y in stride(from:4.0,to:h,by:8) {
                         ctx.fill(Path(CGRect(x:x,y:y,width:1,height:1)),with:.color(.white.opacity(0.19)))
@@ -1178,8 +1497,8 @@ private struct Scope: View {
                 for i in 0..<n {
                     var trace = Path()
                     for x in stride(from: 1, to: Int(w), by: 3) {
-                        let phase = Double(x)*0.19 + Double(i)*4 - t*5
-                        let a = channels == 0 ? 0.8 : lane*(0.22 + kick*0.12)
+                        let phase = Double(x)*(input.isMultiple(of: 2) ? 0.19 : 0.235) + Double(i)*4 - t*5
+                        let a = channels == 0 ? 0.8 : lane*(0.20 + kick*(0.07 + Double(min(355,max(0,input)))/1800))
                         let y = lane*(Double(i)+0.5) + a*sin(phase)*(0.7+0.3*sin(phase*2.3))
                         trace.addEllipse(in: CGRect(x: Double(x)-1, y: y-1, width: 2, height: 2))
                     }
@@ -1207,12 +1526,12 @@ private struct SummaryBar: View {
                         m.expanded.insert(a.id)
                         m.locate = a.id
                     } label: {
-                        TimelineView(.animation(minimumInterval:0.08,paused:Theme.reduceMotion || kind != "progress")) { tick in
+                        TimelineView(.animation(minimumInterval:0.08,paused:!m.matrixMotion || Theme.reduceMotion || kind != "progress")) { tick in
                             Group {
                                 if mini { Circle().fill(state.1) }
                                 else { FaceSample(kind: kind).foregroundStyle(state.1) }
                             }
-                                .opacity(kind == "progress" && !Theme.reduceMotion ? 0.7 + 0.3*sin(tick.date.timeIntervalSinceReferenceDate*5) : 1)
+                                .opacity(kind == "progress" && m.matrixMotion && !Theme.reduceMotion ? 0.7 + 0.3*sin(tick.date.timeIntervalSinceReferenceDate*5) : 1)
                                 .frame(width:mini ? 6 : 10,height:mini ? 6 : 10)
                         }
                     }.buttonStyle(.plain).help(m.displayName(for:a)+" · "+state.0).accessibilityLabel(m.displayName(for:a)+" · "+state.0)
@@ -1272,6 +1591,7 @@ struct FingerprintBarcode {
 struct FingerprintBarcodeView: View {
     let values:[Double]
     var tint:Color = .white
+    var rise = 1.0
     var body: some View {
         Canvas { ctx,size in
             let bins = FingerprintBarcode.bins(values,count:min(355,max(1,Int(size.width/1.6))))
@@ -1293,15 +1613,20 @@ struct FingerprintBarcodeView: View {
             }
             for (i,value) in density.enumerated() where value > 0 {
                 let f = (value-floor)/peak
-                let h = size.height*(0.14+0.86*f)
+                let progress = min(1, max(0, rise*1.65 - 0.65*Double(i)/Double(bins.count)))
+                let spring = progress == 1 ? 1 : 1 - exp(-5*progress)*cos(progress*8)
+                let h = min(size.height, size.height*(0.14+0.86*f)*spring)
                 let bar = CGRect(x:Double(i)*step,y:(size.height-h)/2,width:step*0.71,height:h)
                 ctx.fill(Path(bar),with:.color(tint.opacity(0.18+0.82*f)))
             }
-        }.id(values).transition(.opacity).animation(Dial.settle,value:values)
+        }
     }
 }
 
 private struct Spectrum: View {
+    @EnvironmentObject var m: Model
+    @State private var current: [Double] = []
+    @State private var rise = 1.0
     let label:String
     let values:[Double]
     let tint:Color
@@ -1311,7 +1636,25 @@ private struct Spectrum: View {
     var body: some View {
         VStack(alignment:.leading,spacing:3) {
             Text(label).font(.system(size:10,weight:.medium,design:.monospaced)).foregroundStyle(tint)
-            FingerprintBarcodeView(values:values,tint:tint).frame(height:28)
+            let motion = m.matrixMotion && !Theme.reduceMotion
+            FingerprintBarcodeView(values: motion && !current.isEmpty ? current : values, tint: tint, rise: motion ? rise : 1)
+                .frame(height:28)
+                .task(id: motion ? values : []) {
+                    guard motion, !values.isEmpty else { rise = 1; current = values; return }
+                    let from = current
+                    let morph = label.hasPrefix("REF") && from.count == values.count
+                    let bounce = label.hasPrefix("OBS") && !label.contains("HUMAN")
+                    guard morph || bounce else { current = values; rise = 1; return }
+                    let start = ProcessInfo.processInfo.systemUptime
+                    while !Task.isCancelled {
+                        let t = min(1, (ProcessInfo.processInfo.systemUptime-start)/(bounce ? 0.38 : 0.26))
+                        let f = t*t*(3-2*t)
+                        if morph { current = zip(from,values).map { $0 + ($1-$0)*f } }
+                        if bounce { rise = t; current = values }
+                        if t >= 1 { return }
+                        try? await Task.sleep(for: .milliseconds(16))
+                    }
+                }
         }
     }
 }
@@ -1323,6 +1666,7 @@ private struct Lab: View {
     @State private var rival = ""
     @FocusState private var inputFocused: Bool
     @State private var beat = Date.distantPast
+    @State private var reel: String?
     var body: some View {
         VStack(spacing:10) {
             HStack {
@@ -1399,7 +1743,7 @@ private struct Lab: View {
         }
         Text("直觉输入 20–40 个 1–355 整数，空格分隔。仅供娱乐。").font(.caption).foregroundStyle(muted)
         HStack(spacing:15) {
-            Scope(channels:sample.numbers.isEmpty ? 0 : 1 + sample.numbers.count/14,pulse:beat).frame(height:72)
+            Scope(input: sample.numbers.last ?? 0, channels:sample.numbers.isEmpty ? 0 : 1 + sample.numbers.count/14,pulse:beat).frame(height:72)
             Button {
                 m.human += " " + String(Int.random(in:1...355))
                 feedback()
@@ -1415,16 +1759,41 @@ private struct Lab: View {
         }
         Spectrum("OBS   /   HUMAN",sample.histogram,tint:orange)
         if let best = sample.top.first, let ref = bank.profiles[best.model] {
-            Spectrum("REF   /   "+best.model,ref)
-            Text(sample.invalid ? "请检查数字范围和总数" : sample.ready ? "你的大脑最像 " + best.model : "实时预览 · 再输入 \(20-sample.numbers.count) 个").fontWeight(.bold).foregroundStyle(orange)
-            ForEach(sample.lines,id:\.self) { line in Text(line).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7) }
+            Spectrum("REF   /   " + (reel == nil ? best.model : "…"),ref)
+            HStack(spacing: 4) {
+                if sample.invalid { Text("请检查数字范围和总数") }
+                else if sample.ready {
+                    Text("你的大脑最像")
+                    if let reel {
+                        ZStack(alignment: .leading) {
+                            Text(verbatim: reel).id(reel)
+                                .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .move(edge: .top)))
+                        }.frame(maxWidth: .infinity, alignment: .leading).frame(height: 18)
+                            .clipped().animation(.linear(duration: 0.055), value: reel)
+                    } else {
+                        Text(verbatim: best.model).lineLimit(1)
+                    }
+                } else { Text("实时预览 · 再输入 \(20-sample.numbers.count) 个") }
+            }.frame(height: 18).fontWeight(.bold).foregroundStyle(orange)
+            ForEach(sample.lines,id:\.self) { line in Text(line).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).opacity(reel == nil ? 1 : 0) }
         } else { Text("点击橙色脉冲键，或输入你的第一个数字。").foregroundStyle(muted) }
         Spacer(minLength:0)
         HStack {
             Button("复制结论") { m.copy((["数字实验 · 仅供娱乐"] + sample.lines).joined(separator:"\n")) }
             Spacer()
             Button("复制结果图片") { m.exportCard() }.foregroundStyle(graphite).padding(12).background(orange,in:Dial.key)
-        }.disabled(!sample.ready).opacity(sample.ready ? 1 : 0.4)
+        }.disabled(!sample.ready || reel != nil).opacity(sample.ready ? 1 : 0.4)
+        .task(id: sample.ready && m.matrixMotion && !Theme.reduceMotion) {
+            guard sample.ready && m.matrixMotion && !Theme.reduceMotion else { reel = nil; return }
+            let candidates = bank.profiles.keys.sorted()
+            let start = ContinuousClock.now
+            for step in 1...10 {
+                guard !Task.isCancelled else { return }
+                reel = candidates.randomElement()
+                try? await Task.sleep(until: start.advanced(by: .milliseconds(60 * step)), clock: .continuous)
+            }
+            if !Task.isCancelled { reel = nil; Sonar.shared.play([620], duration: 0.025) }
+        }
     }
 }
 
@@ -1469,13 +1838,14 @@ struct ReportCard: View {
 }
 
 extension Model {
-    func reportCard() -> ReportCard? {
+    func reportCard(round: Bool = false) -> ReportCard? {
         guard let scorer else { return nil }
         if lab == 2 {
             let s = HumanSample(human,bank:scorer)
             guard s.ready else { return nil }
             return ReportCard(title:"数字实验 · 仅供娱乐",lines:s.lines,values:s.histogram,stamp:"HUMAN")
         }
+        let finished = reportRows(round: round)
         let kinds = showDot ? dotResults.map(\.statusKind) : finished.compactMap { lastResult($0.id)?.kind }
         guard !kinds.isEmpty else { return nil }
         let stamp = kinds.contains("mismatch") ? "MISMATCH" : kinds.allSatisfy { $0 == "match" } ? "VERIFIED" : "REVIEW"
@@ -1490,10 +1860,10 @@ extension Model {
             let status = result?.kind == "match" ? "匹配" : result?.kind == "mismatch" ? "不匹配" : "待确认"
             return displayName(for: a) + "\n" + status + "  /  " + (result?.prediction ?? "—")
         }
-        return ReportCard(title:target,lines:[totals]+lines,values:scorer.profiles[target] ?? [],stamp:stamp)
+        return ReportCard(title:target,lines:[(round ? "本轮 · " : "最近 · ") + totals(finished)]+lines,values:scorer.profiles[target] ?? [],stamp:stamp)
     }
-    func exportCard() {
-        guard let data = reportCard()?.png() else { return }
+    func exportCard(round: Bool = false) {
+        guard let data = reportCard(round: round)?.png() else { return }
         let board = NSPasteboard.general
         board.clearContents()
         if board.setData(data,forType:.png) { flash(\.imageCopied) }

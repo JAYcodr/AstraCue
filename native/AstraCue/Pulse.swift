@@ -5,7 +5,15 @@ struct PulseSample {
     let date: Date
     let model, kind: String
     let reason: String?
-    let recovered: Bool
+    let previousMismatch: Bool
+    var recovered: Bool { kind == "match" && previousMismatch }
+    var phase: String {
+        switch kind {
+        case "match": return recovered ? "重新匹配" : "匹配"
+        case "mismatch": return previousMismatch ? "持续" : "新出现"
+        default: return "等待复核"
+        }
+    }
 
     var category: String? {
         switch kind {
@@ -108,6 +116,27 @@ struct PulseDashboard: View {
     @State private var report = PulseReport(rows: [])
     @State private var now = Date()
     @State private var failed = false
+    @State private var alarm = Date.distantPast
+    @State private var sweep = 1.0
+
+    private var motion: Bool { model.matrixMotion && !Theme.reduceMotion }
+
+    private var heartbeat: some View {
+        TimelineView(.animation(minimumInterval: 1/18, paused: !motion)) { tick in
+            let fast = tick.date.timeIntervalSince(alarm) < 5
+            let t = tick.date.timeIntervalSinceReferenceDate / (fast ? 0.72 : 2)
+            let phase = t - floor(t)
+            Canvas { ctx, _ in
+                for (y,bits) in MatrixIcon.pulse.rows.enumerated() {
+                    for x in 0..<9 where bits & (256 >> x) != 0 {
+                        let bright = motion && abs(phase*12 - Double(x)) < 1.4
+                        let tint = bright ? Color.white : fast ? Face.bad : Face.orange
+                        ctx.fill(Path(ellipseIn: CGRect(x: Double(x)*2.5, y: Double(y)*2.5, width: 2.2, height: 2.2)), with: .color(tint))
+                    }
+                }
+            }
+        }.frame(width: 22.5, height: 22.5).accessibilityHidden(true)
+    }
 
     private func reload() {
         now = Date()
@@ -121,9 +150,17 @@ struct PulseDashboard: View {
         let range = period.range(at: now)
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                DashboardTitle(title: "异常简报", symbol: .pulse, word: "PULSE")
+                heartbeat
+                MatrixText(word: "PULSE", pitch: 2.2)
+                Text("异常简报").font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Button { reload() } label: { HStack { Pixel(.refresh); Text("刷新") } }
+                Button {
+                    reload()
+                    if motion {
+                        sweep = 0
+                        withAnimation(.linear(duration: 0.42)) { sweep = 1 }
+                    }
+                } label: { HStack { Pixel(.refresh); Text("刷新") } }
             }
             PeriodPicker(period: $period)
             Text(pulseTime(range.lowerBound) + " – " + pulseTime(range.upperBound)).foregroundStyle(.secondary)
@@ -147,9 +184,21 @@ struct PulseDashboard: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20).frame(width: 440, height: 550)
         .dashboard()
+        .overlay {
+            if motion {
+                GeometryReader { proxy in
+                    LinearGradient(colors: [.clear, Face.orange.opacity(0.15), .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 54).offset(x: (proxy.size.width + 54)*sweep-54)
+                }.clipped().allowsHitTesting(false)
+            }
+        }
         .onAppear { reload() }
         .onChange(of: period) { reload() }
-        .onChange(of: model.timelineRevision) { reload() }
+        .onChange(of: model.timelineRevision) {
+            let last = report.rows.last?.date ?? now
+            reload()
+            if !failed && report.rows.contains(where: { $0.date > last && $0.kind == "mismatch" }) { alarm = .now }
+        }
         .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { _ in reload() }
     }
 
@@ -182,6 +231,11 @@ struct PulseDashboard: View {
                 Text(group.id.category).bold().foregroundStyle(Dial.resultColor(group.rows[0].kind))
                 Spacer()
                 Text("\(ids.count) 个账号 · \(group.rows.count) 个样本")
+            }
+            if !group.recovery {
+                let phases = Dictionary(grouping: group.rows, by: \.phase)
+                Text(phases.keys.sorted().map { $0 + " " + String(phases[$0]?.count ?? 0) + " 次" }.joined(separator: "  ·  "))
+                    .font(.caption).foregroundStyle(Face.orange)
             }
             Text(group.id.model + "   ·   " + group.range).font(.caption).foregroundStyle(.secondary)
             Text(ids.map { model.alias($0) }.sorted().joined(separator: "、")).font(.caption).textSelection(.enabled)

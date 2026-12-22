@@ -144,30 +144,27 @@ struct TimelineHistory {
 struct AccountTimelineView: View {
     @EnvironmentObject var m: Model
     @State private var browsing = false
+    @State private var matrix = false
     @State private var query = ""
     @State private var rows = [Observation]()
     @State private var target: String?
 
     var body: some View {
         VStack(spacing: 12) {
-            if m.timelineAccount != nil || browsing {
-                HStack {
-                    Button {
-                        if m.timelineAccount != nil { m.timelineAccount = nil }
-                        else { browsing = false }
-                    } label: {
-                        Label(browsing && m.timelineAccount != nil ? "账号列表" : "时间线概览", systemImage: "chevron.left").foregroundStyle(Dial.orange)
-                    }
-                    Spacer()
-                }
-            }
             if let warning = m.storageWarning { Text(warning).foregroundStyle(.yellow) }
-            if let account = m.accounts.first(where: { $0.id == m.timelineAccount }) {
-                detail(account).id(account.id)
-            } else if browsing {
-                directory
-            } else {
-                TimelineOverview { browsing = true }
+            let detailOpen = m.timelineAccount != nil
+            ZStack(alignment: .top) {
+                TimelineOverview(browse: { browsing = true }, showMatrix: { matrix = true })
+                    .covered(detailOpen || browsing || matrix)
+                if browsing || matrix {
+                    VStack {
+                        backButton
+                        if matrix { ObservationMatrixView() } else { directory }
+                    }.covered(detailOpen)
+                }
+                if let account = m.accounts.first(where: { $0.id == m.timelineAccount }) {
+                    VStack { backButton; detail(account).id(account.id) }
+                }
             }
         }
         .buttonStyle(.plain).frame(maxHeight: .infinity, alignment: .top)
@@ -175,6 +172,25 @@ struct AccountTimelineView: View {
         .onAppear { reload(reset: true) }
         .onChange(of: m.timelineAccount) { reload(reset: true) }
         .onChange(of: m.timelineRevision) { reload(reset: false) }
+        .onChange(of: m.accounts) {
+            if let id = m.timelineAccount, !m.accounts.contains(where: { $0.id == id }) {
+                m.timelineEvent = nil
+                m.timelineAccount = nil
+            }
+        }
+    }
+
+    private var backButton: some View {
+        HStack {
+            Button {
+                if m.timelineAccount != nil { m.timelineEvent = nil; m.timelineAccount = nil }
+                else { browsing = false; matrix = false }
+            } label: {
+                Label(browsing && m.timelineAccount != nil ? "账号列表" : "时间线概览", systemImage: "chevron.left")
+                    .foregroundStyle(Dial.orange)
+            }.keyboardShortcut("[", modifiers: .command)
+            Spacer()
+        }
     }
 
     private func reload(reset: Bool) {
@@ -211,9 +227,12 @@ struct AccountTimelineView: View {
                                         }
                                     }.lineLimit(1)
                                     Spacer()
-                                    MatrixTrail(kinds: m.trails[a.id] ?? [])
+
                                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                                 }.contentShape(Rectangle())
+                            }
+                            HistoryTrail(rows: m.trails[a.id] ?? []) { row in
+                                m.navigate(.timeline, account: a.id, event: row.id)
                             }
                         }.padding(9).dashboardCard()
                     }
@@ -255,7 +274,7 @@ struct AccountTimelineView: View {
                 HStack {
                     Text("匹配 \(valid.filter { $0.event.kind == "match" }.count) / \(valid.count) 次有效检测 · 待确认 \(entries.count - valid.count)")
                     Spacer()
-                    MatrixTrail(kinds: entries.prefix(12).map { $0.event.kind }, allModels: target == nil)
+                    HistoryTrail(rows: Array(entries.prefix(12))) { m.timelineEvent = $0.id }
                 }
                 ForEach(history.episodes.keys.sorted(), id: \.self) { model in
                     if let episode = history.episodes[model] {
@@ -267,30 +286,49 @@ struct AccountTimelineView: View {
                 }
             }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12).dashboardCard()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    if entries.isEmpty { Text("该账号暂无检测记录").foregroundStyle(.secondary) }
-                    ForEach(entries) { row in
-                        HStack(alignment: .top, spacing: 10) {
-                            let kind = row.event.kind
-                            MatrixMark(icon: kind == "match" ? .check : kind == "mismatch" ? .cross : .pending)
-                                .foregroundStyle(Dial.resultColor(kind))
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(row.target).fontWeight(.semibold)
-                                    Text(row.title).font(.caption).foregroundStyle(Dial.resultColor(kind))
-                                    Spacer()
-                                    Text(row.source).font(.caption).foregroundStyle(.secondary)
-                                }
-                                if let candidate = row.event.prediction { Text("指纹识别为 \(candidate)").font(.caption) }
-                                if row.event.confidence != nil { Text(row.event.scoreText).font(.caption) }
-                                Text(row.date.formatted(date: .numeric, time: .standard) + " · 库 " + (row.bank ?? "未知"))
-                                    .font(.caption2).foregroundStyle(.secondary)
+            let days = Dictionary(grouping: entries) { Calendar.current.startOfDay(for: $0.date) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        if entries.isEmpty { Text("该账号暂无检测记录").foregroundStyle(.secondary) }
+                        ForEach(days.keys.sorted(by: >), id: \.self) { day in
+                            Text(day.formatted(date: .long, time: .omitted)).font(.headline).padding(.vertical, 6)
+                            ForEach(days[day] ?? []) { row in
+                                HStack(alignment: .top, spacing: 10) {
+                                    let kind = row.event.kind
+                                    MatrixMark(icon: kind == "match" ? .check : kind == "mismatch" ? .cross : .pending)
+                                        .foregroundStyle(Dial.resultColor(kind))
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Text(row.target).fontWeight(.semibold)
+                                            Text(row.title).font(.caption).foregroundStyle(Dial.resultColor(kind))
+                                            Spacer()
+                                            Text(row.source).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        if let candidate = row.event.prediction { Text("指纹识别为 \(candidate)").font(.caption) }
+                                        DisclosureGroup("专业指标") {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(row.event.scoreText)
+                                                ForEach(Array((row.event.topCandidates ?? []).enumerated()), id: \.offset) { _, item in
+                                                    Text(item.model + " · " + item.display + String(format: " · 原始分 %.4f", item.score))
+                                                }
+                                            }.frame(maxWidth: .infinity, alignment: .leading)
+                                        }.font(.caption)
+                                        Text(row.date.formatted(date: .numeric, time: .standard) + " · 库 " + (row.bank ?? "未知"))
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }.padding(12).background(row.event.kind == "mismatch" ? Face.alert : Face.panel, in: Cut())
+                                .overlay { if row.id == m.timelineEvent { Cut().stroke(Face.orange, lineWidth: 2) } }
+                                .id(row.id)
                             }
-                        }.padding(12).background(row.event.kind == "mismatch" ? Face.alert : Face.panel, in: Cut())
+                        }
                     }
+                }.id(target)
+                .task(id: m.timelineEvent) {
+                    await Task.yield()
+                    if let id = m.timelineEvent, !Task.isCancelled { proxy.scrollTo(id, anchor: .center) }
                 }
-            }.id(target)
+            }
         }
     }
 }
@@ -302,7 +340,7 @@ extension TimelineStore {
         SELECT c.account, c.stamp, json_extract(CAST(c.payload AS TEXT),'$.target') AS model,
                json_extract(CAST(c.payload AS TEXT),'$.event.kind') AS kind,
                json_extract(CAST(c.payload AS TEXT),'$.event.reason'),
-               CASE WHEN json_extract(CAST(c.payload AS TEXT),'$.event.kind')='match' THEN (
+               CASE WHEN json_extract(CAST(c.payload AS TEXT),'$.event.kind') IN ('match','mismatch') THEN (
                  SELECT json_extract(CAST(p.payload AS TEXT),'$.event.kind') FROM checks p
                  WHERE p.account=c.account AND p.stamp<=c.stamp
                    AND (p.stamp<c.stamp OR p.rowid<c.rowid)
@@ -325,7 +363,7 @@ extension TimelineStore {
             case SQLITE_ROW:
                 guard let account = field(0), let model = field(2), let kind = field(3) else { throw Failure.database }
                 samples.append(PulseSample(account: account, date: Date(timeIntervalSince1970: sqlite3_column_double(query, 1)),
-                                           model: model, kind: kind, reason: field(4), recovered: field(5) == "mismatch"))
+                                           model: model, kind: kind, reason: field(4), previousMismatch: field(5) == "mismatch"))
             default: throw Failure.database
             }
         }
@@ -411,6 +449,7 @@ struct TimelineGrid {
 private struct TimelineOverview: View {
     @EnvironmentObject var m: Model
     let browse: () -> Void
+    let showMatrix: () -> Void
     @State private var grid = TimelineGrid([], now: Date(), day: nil, target: nil)
     @State private var models = [String]()
     @State private var samples = [TimelineSample]()
@@ -418,6 +457,8 @@ private struct TimelineOverview: View {
     @State private var day: Date?
     @State private var expanded = false
     @State private var selected: Int?
+    @State private var hovered: String?
+    @State private var sweep = TimelineGrid.columns
 
     private func refresh() {
         let time = Date()
@@ -470,8 +511,13 @@ private struct TimelineOverview: View {
                                     Button { m.timelineAccount = account.id } label: {
                                         label(m.displayName(for: account))
                                     }.help(m.displayName(for: account))
-                                    strip(grid.lanes[account.id] ?? Array(repeating: 0, count: TimelineGrid.columns))
+                                    strip(grid.lanes[account.id] ?? Array(repeating: 0, count: TimelineGrid.columns), focused: hovered == account.id)
                                 }.frame(height: 21)
+                                .background(hovered == account.id ? Color.white.opacity(0.065) : .clear)
+                                .onHover { inside in
+                                    if inside { hovered = account.id }
+                                    else if hovered == account.id { hovered = nil }
+                                }
                             }
                         }
                     }.frame(height: CGFloat(min(8, visible.count)) * 21)
@@ -511,6 +557,16 @@ private struct TimelineOverview: View {
         .onAppear { refresh() }
         .onChange(of: m.timelineRevision) { refresh() }
         .onChange(of: m.accounts) { refresh() }
+        .task(id: m.matrixMotion && !Theme.reduceMotion) {
+            guard m.matrixMotion && !Theme.reduceMotion else { sweep = TimelineGrid.columns; return }
+            let start = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                let t = min(1, (ProcessInfo.processInfo.systemUptime - start) / 0.4)
+                sweep = Int(t * Double(TimelineGrid.columns))
+                if t >= 1 { return }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
         .onChange(of: day) { expanded = false; selected = nil; rebuild() }
         .onChange(of: target) { expanded = false; selected = nil; rebuild() }
         .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { time in
@@ -528,6 +584,7 @@ private struct TimelineOverview: View {
                 Text(["", "匹配", "待确认", "不匹配"][level]).foregroundStyle(Face.dim)
             }
             Spacer(minLength: 2)
+            Button("矩阵", action: showMatrix).foregroundStyle(Face.orange)
             Button("账号列表", action: browse).foregroundStyle(Face.dim)
             if models.count > 1 {
                 MenuFace(title: target ?? titles[0]).overlay {
@@ -552,11 +609,12 @@ private struct TimelineOverview: View {
         HStack(spacing: 6) { label(name); content() }
     }
 
-    private func strip(_ values: [Int], bars: Bool = false, small: Bool = false) -> some View {
+    private func strip(_ values: [Int], bars: Bool = false, small: Bool = false, focused: Bool = false) -> some View {
         Canvas { context, size in
             let step = size.width / CGFloat(values.count)
             let peak = max(4, values.max() ?? 0)
             for (i, value) in values.enumerated() {
+                context.opacity = small || i < sweep ? 1 : 0.16
                 let x = (CGFloat(i) + 0.5) * step
                 let y = size.height / 2
                 func dot(_ dx: CGFloat, _ dy: CGFloat, _ r: CGFloat, _ level: Int) {
@@ -564,9 +622,8 @@ private struct TimelineOverview: View {
                     context.fill(Path(ellipseIn: rect), with: .color(Self.color(level)))
                 }
                 if !small && selected == i {
-                    let rect = CGRect(x: x-step/2, y: 0, width: step, height: size.height)
-                    context.fill(Path(rect), with: .color(Face.orange.opacity(0.18)))
-                    context.stroke(Path(rect.insetBy(dx: 0.5, dy: 0)), with: .color(Face.orange))
+                    let rect = CGRect(x: x-0.75, y: 0, width: 1.5, height: size.height)
+                    context.fill(Path(rect), with: .color(Face.orange.opacity(0.52)))
                 }
                 if value == 0 { dot(0, bars ? size.height-4 : y, 0.9, 0) }
                 else if bars {
@@ -578,7 +635,9 @@ private struct TimelineOverview: View {
                 } else {
                     for j in -1...1 {
                         for k in -1...1 where value != 3 || abs(j) == abs(k) {
-                            dot(CGFloat(j)*2.5, y+CGFloat(k)*2.5, 1, value)
+                            let enlarge = focused && selected == i && value == 3
+                            let pitch: CGFloat = enlarge ? 3.3 : 2.5
+                            dot(CGFloat(j)*pitch, y+CGFloat(k)*pitch, enlarge ? 1.5 : 1, value)
                         }
                     }
                 }
@@ -617,7 +676,7 @@ private struct TimelineOverview: View {
                     ForEach(grid.records) { sample in
                         let row = sample.row
                         let color = Self.color(sample.severity)
-                        Button { m.timelineAccount = sample.account } label: {
+                        Button { m.navigate(.timeline, account: sample.account, event: row.id) } label: {
                             HStack(spacing: 10) {
                                 Text(Calendar.current.isDateInToday(row.date) ? "今天" : row.date.formatted(.dateTime.month(.twoDigits).day(.twoDigits)))
                                     .frame(width: 45).foregroundStyle(Face.dim)
@@ -636,5 +695,107 @@ private struct TimelineOverview: View {
                 }
             }.id(day).id(target)
         }
+    }
+}
+
+private extension View {
+    // Keep the underlying scroll views mounted while inspecting a record.
+    func covered(_ flag: Bool) -> some View {
+        opacity(flag ? 0 : 1).allowsHitTesting(!flag).accessibilityHidden(flag).disabled(flag)
+    }
+}
+
+struct MatrixCell {
+    let latest: Observation
+    let count: Int
+    var status: String {
+        switch latest.event.kind {
+        case "match": return "匹配"
+        case "mismatch": return "不匹配"
+        default: return "待确认"
+        }
+    }
+    var summary: String {
+        [status, latest.date.formatted(date: .numeric, time: .standard), "共 \(count) 次", latest.event.scoreText].joined(separator: " · ")
+    }
+    static func cells(_ rows: [Observation]) -> [String: Self] {
+        Dictionary(grouping: rows, by: \.target).compactMapValues { samples in
+            guard let latest = samples.max(by: { $0.date < $1.date }) else { return nil }
+            return Self(latest: latest, count: samples.count)
+        }
+    }
+}
+
+private struct ObservationMatrixView: View {
+    @EnvironmentObject var m: Model
+    @State private var cells = [String:[String:MatrixCell]]()
+    @State private var preview = false
+    @State private var report = ""
+    @State private var end = Date()
+
+    private func refresh() {
+        let now = Date()
+        end = now
+        let start = now.addingTimeInterval(-7 * 86400)
+        var lines = ["AstraCue · 近 168 小时 · 截至 " + now.formatted(date: .numeric, time: .standard) + " " + TimeZone.current.identifier,
+                     "每格取最近一次的结果与库内置信度。指纹相似度无法证明后端身份。"]
+        var next = [String:[String:MatrixCell]]()
+        for a in m.accounts {
+            let values = MatrixCell.cells(m.observations(a.id, since: start).filter { $0.date <= now })
+            next[a.id] = values
+            for model in values.keys.sorted() {
+                if let cell = values[model] {
+                    lines.append([m.alias(a.id), model, cell.summary].joined(separator: " · "))
+                }
+            }
+        }
+        cells = next
+        report = lines.joined(separator: "\n")
+    }
+
+    var body: some View {
+        let models = Set(cells.values.flatMap { $0.keys }).sorted()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("近 168 小时 · " + end.formatted(date: .omitted, time: .shortened)).font(.headline)
+                Spacer()
+                if preview { Button("复制预览") { m.copy(report) } }
+                Button(preview ? "返回矩阵" : "脱敏报告预览") { preview.toggle() }
+                    .foregroundStyle(Face.orange).disabled(models.isEmpty && !preview)
+            }
+            if preview {
+                ScrollView { Text(verbatim: report).textSelection(.enabled).lineSpacing(5) }
+            } else if models.isEmpty {
+                Text("此时段没有观测记录").foregroundStyle(Face.dim)
+            } else {
+                Text("每格显示最近结果和观测次数，悬停查看置信度。指纹相似度无法证明后端身份。").font(.caption)
+                ScrollView([.horizontal, .vertical]) {
+                    Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 6) {
+                        GridRow {
+                            Text("本机代号")
+                            ForEach(models, id: \.self) { model in Text(verbatim: model).fontWeight(.medium) }
+                        }
+                        ForEach(m.accounts) { a in
+                            GridRow {
+                                Text(m.alias(a.id))
+                                ForEach(models, id: \.self) { model in
+                                    if let cell = cells[a.id]?[model] {
+                                        Button { m.navigate(.timeline, account: a.id, event: cell.latest.id) } label: {
+                                            VStack(alignment: .leading) {
+                                                Text("\(cell.status) · \(cell.count) 次").foregroundStyle(Dial.resultColor(cell.latest.event.kind))
+                                                Text(cell.latest.date.formatted(date: .numeric, time: .shortened)).font(.caption2)
+                                            }.padding(8).frame(maxWidth: .infinity, alignment: .leading).dashboardCard()
+                                        }.help(cell.summary).accessibilityLabel(model + " · " + cell.summary)
+                                    } else { Text("—").foregroundStyle(Face.dim) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }.font(.callout).onAppear { refresh() }
+        .onChange(of: m.timelineRevision) { refresh() }
+        .onChange(of: m.accounts) { refresh() }
     }
 }

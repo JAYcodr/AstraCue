@@ -18,9 +18,11 @@ struct PanelQuota: Equatable {
     let remaining: Double?
     let stale: Bool
     let synced: Date
+    let missing: String
 
     init(_ slot: OrbitSlot, record: OrbitRecord, date: Date) {
         synced = date
+        missing = slot.skip == nil ? "窗口未更新" : slot.reason(OrbitRecord(), now: date.timeIntervalSince1970) ?? "窗口缺失"
         let valid = slot.skip == nil || slot.skip == "week" || slot.skip == "window"
         let window = slot.window(record, now: date.timeIntervalSince1970)
         end = valid && window.end > 0 && window.end.isFinite ? Date(timeIntervalSince1970: window.end) : nil
@@ -93,6 +95,7 @@ private struct OrbitReply: Decodable {
 
 struct OrbitBudget {
     let defaults: UserDefaults
+    var paused: Bool { defaults.bool(forKey: "orbit.paused") }
     var limit: Int { defaults.object(forKey: "orbit.limit") as? Int ?? 30 }
     func reserved(at date: Date) -> Int {
         let day = Calendar.current.startOfDay(for: date).timeIntervalSince1970
@@ -100,7 +103,7 @@ struct OrbitBudget {
               entry["day"] as? Double == day else { return 0 }
         return entry["count"] as? Int ?? 0
     }
-    func available(at date: Date) -> Bool { limit - reserved(at: date) >= 3 }
+    func available(at date: Date) -> Bool { !paused && limit - reserved(at: date) >= 3 }
     @MainActor func reserve(at date: Date) -> Bool {
         guard available(at: date) else { return false }
         defaults.set(["day": Calendar.current.startOfDay(for: date).timeIntervalSince1970,
@@ -114,10 +117,20 @@ struct OrbitBudget {
     @Published private(set) var synced: Date?
     @Published private(set) var reading = false
     var budget: OrbitBudget { OrbitBudget(defaults: defaults) }
+    var blockedReason: String {
+        budget.paused ? "调度已暂停 · 仍同步额度" : "今日预算不足一轮 · 已停止预热"
+    }
+    func pauseScheduling(_ paused: Bool) {
+        defaults.set(paused, forKey: "orbit.paused")
+        updateBudgetStatus()
+    }
     func setLimit(_ limit: Int) {
         defaults.set(max(0, limit), forKey: "orbit.limit")
+        updateBudgetStatus()
+    }
+    private func updateBudgetStatus() {
         if enabled && !working {
-            status = budget.available(at: Date()) ? "等待下一次调度评估" : "今日预算不足一轮 · 已停止预热"
+            status = budget.available(at: Date()) ? "等待下一次调度评估" : blockedReason
         }
         objectWillChange.send()
     }
@@ -299,7 +312,7 @@ struct OrbitBudget {
             if plan.next.isFinite && plan.next > now {
                 status += " · " + Date(timeIntervalSince1970: plan.next).formatted(date: .omitted, time: .shortened) + " 再评估"
             }
-            guard budget.available(at: Date()) else { status = "今日预算不足一轮 · 已停止预热"; return }
+            guard budget.available(at: Date()) else { status = blockedReason; return }
             guard let id = plan.due, enabled, !model.busy, records[id]?.risk == nil,
                   budget.reserve(at: Date()) else { return }
             let started = now
@@ -331,7 +344,7 @@ struct OrbitBudget {
                 lastEvent = name(id) + " · Luna 已响应，窗口待确认 · " + result
                 if reply.kind == "mismatch" { flag(id, "Luna 6 三题检测 · 疑似 Luna 5.6") }
             }
-            status = budget.available(at: Date()) ? "等待额度同步" : "今日预算不足一轮 · 已停止预热"
+            status = budget.available(at: Date()) ? "等待额度同步" : blockedReason
             lastFresh = .distantPast
             save()
         } catch {
@@ -382,17 +395,18 @@ struct OrbitDashboard: View {
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("今日预留")
+                        Text("今日已预留")
                         MatrixText(word: "\(used)/\(budget.limit)", pitch: 2.2).foregroundStyle(Face.orange)
                         Spacer()
                         Stepper("每日上限", value: Binding(get: { orbit.budget.limit },
                             set: { orbit.setLimit($0) }), in: 0...9999, step: 3).labelsHidden().help("调整每日上限")
-                        Button("暂停") { orbit.setLimit(0) }
-                        Button("恢复 30 条") { orbit.setLimit(30) }
+                        Button(budget.paused ? "继续调度" : "暂停调度") { orbit.pauseScheduling(!budget.paused) }
+                            .help("只控制新一轮调度，不改变预算和账号风险暂停状态。")
+                        Button("默认 30 条") { orbit.setLimit(30) }
                     }
                     ProgressView(value: Double(min(used, budget.limit)), total: Double(max(1, budget.limit)))
                         .progressViewStyle(MatrixMeter(tint: budget.available(at: date) ? Dial.match : Dial.orange))
-                    Text("Luna 6 每轮预留 3 条，复核失败或中断也计入。当地午夜清零，手动检测另计。")
+                    Text("剩余 \(max(0, budget.limit-used)) 条 · 最多 \(max(0, budget.limit-used)/3) 轮。每轮预留 3 条，中断也计入。午夜清零，手动另计。")
                         .font(.callout).foregroundStyle(.secondary)
                 }.padding(14).dashboardCard()
                 HStack {
@@ -429,12 +443,21 @@ struct OrbitDashboard: View {
         let window = slot.window(record, now: now)
         let color: Color = window.confirmed ? Face.good : Face.orange
         let reason = slot.reason(record, now: now) ?? (!orbit.enabled ? "自动预热已关闭" :
-            orbit.budget.available(at: date) ? "空闲 · 等待调度复核" : "预算不足一轮")
+            orbit.budget.available(at: date) ? "空闲 · 等待调度复核" : orbit.blockedReason)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(orbit.name(slot.id)).bold()
                 Spacer()
                 Text(reason).foregroundStyle(record.risk != nil ? Face.bad : Face.dim)
+            }
+            if let risk = record.risk {
+                HStack {
+                    Text(risk).lineLimit(1).help(risk)
+                    Spacer()
+                    Button("查看复核") { orbit.review(slot.id, test: false) }
+                    Button("恢复预热") { orbit.restore(slot.id) }
+                        .help("解除此账号的风险暂停，调度仍受每日上限和全局暂停限制")
+                }.font(.caption)
             }
             if window.end > now {
                 let end = Date(timeIntervalSince1970: window.end)

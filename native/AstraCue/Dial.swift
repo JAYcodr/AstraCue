@@ -70,7 +70,7 @@ enum FaceSymbol {
         case .copy: [120,72,95,81,113,17,31]
         case .photo: [127,65,69,81,105,71,127]
         case .grip: [0,20,0,20,0,20,0]
-        case .tick: [85,0,85,0,85,0,85]
+        case .tick: [0,1,3,70,108,56,16]
         case .empty: [85,0,65,0,65,0,85]
         case .plus: [8,8,8,127,8,8,8]
         case .lock: [28,34,34,127,119,119,127]
@@ -83,7 +83,7 @@ struct Pixel: View {
     init(_ symbol: FaceSymbol) { self.symbol = symbol }
     var body: some View {
         Canvas { c, _ in
-            let d: CGFloat = symbol == .tick || symbol == .empty ? 3.2 : 1.9
+            let d: CGFloat = symbol == .empty ? 2.8 : 1.9
             var path = Path()
             for (y,row) in symbol.pixels.enumerated() {
                 for x in 0..<7 where row & (64 >> x) != 0 {
@@ -249,7 +249,10 @@ import AVFoundation
         enabled = on
         if on { play([640]) } else { player.stop(); engine.stop() }
     }
-    func play(_ notes: [Double], duration: Double = 0.055) {
+    func click() {
+        play([1160], duration: 0.018, mechanical: true)
+    }
+    func play(_ notes: [Double], duration: Double = 0.055, mechanical: Bool = false) {
         guard enabled else { return }
         if !engine.isRunning {
             do { try engine.start() } catch { return }
@@ -261,7 +264,9 @@ import AVFoundation
         for i in 0..<Int(count) {
             let t = Double(i % n) / 44100
             let envelope = min(1,t * 900) * exp(-6*t/duration)
-            buffer.floatChannelData![0][i] = Float(0.045 * envelope * sin(2 * .pi * notes[i/n] * t))
+            let tone = sin(2 * .pi * notes[i/n] * t)
+            let sample = mechanical ? tone * 0.52 + 0.3 * sin(2 * .pi * 2460 * t) + Double.random(in: -0.22...0.22) : tone
+            buffer.floatChannelData![0][i] = Float(0.045 * envelope * sample)
         }
         player.scheduleBuffer(buffer, at:nil, options:.interrupts)
         if !player.isPlaying { player.play() }

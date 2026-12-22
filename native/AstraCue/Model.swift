@@ -85,6 +85,7 @@ final class Model: ObservableObject {
         didSet { defaults.set(matrixMotion, forKey: "matrix.motion") }
     }
     @Published var pinned = false
+    @Published var foldedPrint = false
     @Published var revealTick = 0
     @Published var masked = false
     @Published var batch = Set<String>()
@@ -92,7 +93,8 @@ final class Model: ObservableObject {
     @Published var copied = false
     enum Page: String, CaseIterable { case accounts = "检测", timeline = "时间线", dot = "子代理" }
     var page: Page { timelineOpen ? .timeline : showDot ? .dot : .accounts }
-    func navigate(_ destination: Page, account: String? = nil) {
+    func navigate(_ destination: Page, account: String? = nil, event: UUID? = nil) {
+        timelineEvent = event
         lab = 0
         timelineAccount = account
         timelineOpen = destination == .timeline
@@ -154,10 +156,29 @@ final class Model: ObservableObject {
     }
 
     @Published var timelineOpen = false
+    @Published var timelineEvent: UUID?
     @Published var timelineAccount: String?
     @Published var timelineRevision = 0
     @Published var storageWarning: String?
     @Published var smart = false
+    @Published private(set) var nicknames: [String:String] = [:]
+
+    @Published private(set) var groups = [String:String]()
+    @Published var countdown = false {
+        didSet { defaults.set(countdown, forKey: "quota.countdown") }
+    }
+    func assignGroup(_ id: String, _ value: String) {
+        let name = String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20))
+        groups[id] = name.isEmpty ? nil : name
+        defaults.set(groups, forKey: "accountGroups")
+    }
+
+    func rename(_ id: String, to value: String) {
+        let name = String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
+        nicknames[id] = name.isEmpty ? nil : name
+        defaults.set(nicknames, forKey: "accountNicknames")
+    }
+
     @Published var notes: [String:String] {
         didSet { defaults.set(notes, forKey: "notes") }
     }
@@ -183,7 +204,7 @@ final class Model: ObservableObject {
     // The display order never changes request scheduling or the starred timeline directory.
     @Published private(set) var manualIDs: [String] = []
     @Published private(set) var quotas: [String: PanelQuota] = [:]
-    @Published private(set) var trails: [String: [String]] = [:]
+    @Published private(set) var trails: [String: [Observation]] = [:]
     var refreshQuotas: (() -> Void)?
 
     func receiveQuotas(_ slots: [OrbitSlot], records: [String: OrbitRecord], at date: Date) {
@@ -246,7 +267,7 @@ final class Model: ObservableObject {
     func search(_ query: String) -> [Account] {
         ordered.filter {
             query.isEmpty || alias($0.id).localizedCaseInsensitiveContains(query) ||
-            (!masked && ($0.label.localizedCaseInsensitiveContains(query) ||
+            (!masked && (nicknames[$0.id, default: ""].localizedCaseInsensitiveContains(query) || $0.label.localizedCaseInsensitiveContains(query) ||
                 notes[$0.id, default: ""].localizedCaseInsensitiveContains(query)))
         }
     }
@@ -263,7 +284,8 @@ final class Model: ObservableObject {
         let row = Observation(target: target, source: source, date: date, event: event, bank: bankVersion)
         do {
             try store.append(row, for: id)
-            trails[id] = Array(([event.kind] + (trails[id] ?? [])).prefix(12))
+            let recent = [row] + (trails[id] ?? [])
+            trails[id] = Array(recent.sorted { $0.date > $1.date }.prefix(12))
             timelineRevision += 1
             do {
                 pulseInbox.receive(try pulse(PulsePeriod.recent.range(at: date)))
@@ -277,19 +299,32 @@ final class Model: ObservableObject {
         catch { storageWarning = "无法读取时间线"; return [] }
     }
 
+    func skipReason(_ account: Account, at now: Date) -> String? {
+        guard smart else { return nil }
+        if account.off { return "已停用" }
+        guard let record = history[account.id] else { return nil }
+        let age = now.timeIntervalSince(record.date)
+        guard age >= 0 else { return nil }
+        if record.event.kind == "match" && age < 21600 { return "6 小时内已匹配" }
+        if ["HTTP 529", "overloaded"].contains(record.event.reason) && age < 300 { return "5 分钟内服务过载" }
+        return nil
+    }
+
     func plan(at now: Date) -> [Account] {
-        guard smart else { return picked }
-        return picked.filter { account in
-            guard !account.off, let record = history[account.id] else { return !account.off }
-            let age = now.timeIntervalSince(record.date)
-            if age < 0 { return true }
-            if record.event.kind == "match" { return age >= 6 * 3600 }
-            if ["HTTP 529", "overloaded"].contains(record.event.reason) { return age >= 300 }
-            return true
-        }
+        picked.filter { skipReason($0, at: now) == nil }
+    }
+
+    func actionTitle(_ rows: [Account]) -> String {
+        guard !rows.isEmpty else { return smart && !picked.isEmpty ? "暂无需要检测的账号" : "请选择账号" }
+        let known = rows.filter { lastResult($0.id) != nil }.count
+        let verb = known == 0 ? "开始检测" : known == rows.count ? "复测" : "检测"
+        return "\(verb) \(rows.count) 个 · 预计 \(rows.count * 3) 次请求"
     }
 
     init(defaults: UserDefaults = .standard, timelinePath: String? = nil) {
+        groups = defaults.dictionary(forKey: "accountGroups") as? [String:String] ?? [:]
+        countdown = defaults.bool(forKey: "quota.countdown")
+        nicknames = defaults.dictionary(forKey: "accountNicknames") as? [String:String] ?? [:]
         notes = defaults.dictionary(forKey: "notes") as? [String:String] ?? [:]
         aliases = defaults.dictionary(forKey: "aliases") as? [String:Int] ?? [:]
         favorites = Set(defaults.stringArray(forKey: "favorites") ?? [])
@@ -386,7 +421,7 @@ final class Model: ObservableObject {
         accounts.first { batch.contains($0.id) && results[$0.id]?.kind == "progress" }
     }
     func displayName(for a: Account) -> String {
-        masked ? alias(a.id) : a.label
+        masked ? alias(a.id) : (nicknames[a.id] ?? a.label)
     }
     func count(_ state: String) -> Int { batch.filter { results[$0]?.kind == state }.count }
 
@@ -396,14 +431,19 @@ final class Model: ObservableObject {
         return history[id]?.event
     }
     var finished: [Account] { available.filter { lastResult($0.id) != nil } }
-    var totals: String {
+    func reportRows(round: Bool) -> [Account] {
+        guard round else { return finished }
+        return available.filter { batch.contains($0.id) && ["match","mismatch","unknown"].contains(results[$0.id]?.kind) }
+    }
+
+    func totals(_ finished: [Account]) -> String {
         func n(_ kind: String) -> Int { finished.filter { lastResult($0.id)?.kind == kind }.count }
         return "匹配 \(n("match")) / 不匹配 \(n("mismatch")) / 待确认 \(n("unknown"))"
     }
-    func copySummary() {
-        guard hasResults else { return }
-        let rows = finished
-        var lines = ["AstraCue · \(target) · 已测 \(rows.count) · " + totals]
+    func copySummary(round: Bool = false) {
+        let rows = reportRows(round: round)
+        guard !rows.isEmpty else { return }
+        var lines = ["AstraCue · \(target) · \(round ? "本轮" : "最近")已测 \(rows.count) · " + totals(rows)]
         lines += rows.map { rowText($0, latest: true) }
         copy(lines.joined(separator: "\n"))
         flash(\.copied)
@@ -525,9 +565,9 @@ final class Model: ObservableObject {
         let previous = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
         for row in rows { _ = alias(row.id) }
         accounts = rows
-        var recent = [String: [String]]()
+        var recent = [String: [Observation]]()
         for row in rows {
-            recent[row.id] = (try? store?.rows(for: row.id, limit: 12).map { $0.event.kind }) ?? []
+            recent[row.id] = (try? store?.rows(for: row.id, limit: 12)) ?? []
         }
         trails = recent
         if !rows.isEmpty { refreshQuotas?() }

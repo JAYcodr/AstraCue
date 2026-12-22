@@ -28,6 +28,9 @@ bad`
 	if a.Speed.N != 2 || *a.Speed.Median != 30 || *a.First.Median != 600 || *a.Duration.Median != 2100 || r.Models[1].Speed.Median != nil {
 		t.Fatal(a)
 	}
+	if *a.Speed.P95 != 40 || a.First.N != 2 || r.Trend != [12]int{2, 3} || r.Failures["其他 4xx"] != 1 || r.Failures["其他错误"] != 1 {
+		t.Fatal(r)
+	}
 	data, err := json.Marshal(r)
 	if err != nil || strings.Contains(string(data), "secret") {
 		t.Fatal("unexpected output")

@@ -36,6 +36,8 @@ import AppKit
         let today = try reboot.pulse(PulsePeriod.today.range(at: then))
         let yesterday = try reboot.pulse(PulsePeriod.yesterday.range(at: then))
         precondition(today.map(\.recovered) == [true,false] && yesterday.count == 7)
+        precondition(yesterday.prefix(2).map(\.phase) == ["新出现", "持续"])
+        precondition(yesterday[5].phase == "等待复核" && today[0].phase == "重新匹配")
         let report = PulseReport(rows: yesterday)
         precondition(report.accounts == 3 && report.groups.count == 3)
         precondition(report.groups.contains { $0.accounts.count == 3 && $0.rows.count == 4 })
@@ -61,12 +63,48 @@ import AppKit
             panel.setContentSize(size)
             panel.setFrameOrigin(NSPoint(x: -4000,y: -4000))
             panel.makeKeyAndOrderFront(nil)
-            try await Task.sleep(for: .milliseconds(540))
+            try await Task.sleep(for: .milliseconds(name == "human" ? 1100 : 540))
             v.layoutSubtreeIfNeeded()
             let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
             v.cacheDisplay(in: v.bounds, to: rep)
             try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]+"/"+name+".png"))
         }
+        // Capture the running SwiftUI view without invoking the helper or using the system screen.
+        func captureDisplay(_ face: Model) async throws {
+            guard ProcessInfo.processInfo.environment["ASTRACUE_CAPTURE"] == "1", let v = panel.contentView else { return }
+            let dir = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("motion")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var frames: [NSBitmapImageRep] = []
+            for i in 0..<108 {
+                let start = ContinuousClock.now
+                switch i {
+                case 9: face.choose("gpt-6.3-astra")
+                case 23: face.choose("gpt-6-luna")
+                case 37: face.choose("gpt-6.1-terra")
+                case 50, 61, 72:
+                    face.testing = true
+                    face.busy = true
+                    face.batch = Set(face.picked.map(\.id))
+                    for a in face.picked { face.results[a.id] = Event(kind: "progress", question: (i-50)/11 + 1) }
+                case 83:
+                    for a in face.picked { face.results[a.id] = Event(kind: "match") }
+                    face.testing = false
+                    face.busy = false
+                case 100: face.foldedPrint = true
+                default: break
+                }
+                v.layoutSubtreeIfNeeded()
+                let bitmap = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+                v.cacheDisplay(in: v.bounds, to: bitmap)
+                frames.append(bitmap)
+                try await Task.sleep(until: start.advanced(by: .milliseconds(50)), tolerance: .milliseconds(1), clock: .continuous)
+            }
+            face.foldedPrint = false
+            for (i,bitmap) in frames.enumerated() {
+                try bitmap.representation(using: .png, properties: [:])!.write(to: dir.appendingPathComponent(String(format: "%03d.png", i)))
+            }
+        }
+
         func click(_ x: CGFloat, _ top: CGFloat) async throws {
             try await Task.sleep(for: .milliseconds(540))
             let point = NSPoint(x: x, y: panel.frame.height - top)
@@ -77,6 +115,14 @@ import AppKit
                 panel.sendEvent(event)
                 try await Task.sleep(for: .milliseconds(80))
             }
+        }
+        func captureCurrent(_ name: String) async throws {
+            try await Task.sleep(for: .milliseconds(380))
+            let view = panel.contentView!
+            view.layoutSubtreeIfNeeded()
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]+"/"+name+".png"))
         }
         func waitForJob() async throws {
             for _ in 0..<500 where m.busy { try await Task.sleep(for: .milliseconds(60)) }
@@ -113,6 +159,41 @@ import AppKit
                 face.checkedAt[id] = now.addingTimeInterval(-Double(120*i))
             }
             try await snapshot("Home-Terra", source: face)
+            let before = face.selected
+            try await click(140, 350)
+            precondition(face.expanded.contains(ids[0]) && face.selected == before)
+            face.expanded.removeAll()
+            try await click(245, 356)
+            precondition(face.countdown && face.selected == before)
+            try await click(456, 356)
+            precondition(face.timelineAccount == ids[0] && face.timelineEvent == face.observations(ids[0]).first?.id)
+            face.navigate(.accounts)
+            face.rename(ids[0], to: "  晨星  ")
+            precondition(face.displayName(for: face.accounts[0]) == "晨星" && face.search("晨星").count == 1)
+            face.assignGroup(ids[0], "  主力  ")
+            face.countdown = true
+            let saved = Model(defaults: faceDefaults, timelinePath: path + ".face")
+            precondition(saved.nicknames[ids[0]] == "晨星")
+            precondition(saved.groups[ids[0]] == "主力" && saved.countdown)
+            face.assignGroup(ids[0], " ")
+            precondition(face.groups.isEmpty)
+            face.countdown = false
+            face.masked = true
+            precondition(face.search("晨星").isEmpty && face.displayName(for: face.accounts[0]) != "晨星")
+            face.masked = false
+            face.rename(ids[0], to: "")
+            precondition(face.displayName(for: face.accounts[0]) == names[0])
+            print("Account disclosure, nickname persistence, masking and reset OK")
+            if ProcessInfo.processInfo.environment["ASTRACUE_CAPTURE"] == "1" {
+                let demo = Model(defaults: faceDefaults, timelinePath: path + ".motion")
+                demo.update(face.accounts.map { Account(id: $0.id, label: $0.label, plan: $0.plan, off: $0.off,
+                    models: ["gpt-6.1-terra", "gpt-6.3-astra", "gpt-6-luna"]) })
+                demo.concurrency = 4
+                demo.choose("gpt-6.1-terra")
+                demo.receiveQuotas(slots, records: [:], at: now)
+                try await snapshot("animation-start", source: demo)
+                try await captureDisplay(demo)
+            }
             let nine = face.accounts + ["A", "B", "C"].map {
                 Account(id: $0, label: $0, plan: "Plus", off: false, models: [face.target])
             }
@@ -137,7 +218,24 @@ import AppKit
                 face.logCheck(Event(kind: n % 5 == 0 ? "mismatch" : "match", prediction: "gpt-6-luna"),
                     id: ids[n % 4], target: "gpt-6.3-astra", date: now.addingTimeInterval(-Double(n*1900)), source: "手动")
             }
+            let cells = MatrixCell.cells(face.observations(ids[0]))
+            precondition(cells.count == 2 && cells["gpt-6.3-astra"]?.count == 10)
+            precondition(cells[face.target]?.latest.date == now)
+            precondition(cells.values.allSatisfy { !$0.summary.contains(names[0]) && !$0.summary.contains(ids[0]) })
+            let eventID = face.observations(ids[0]).last!.id
+            face.navigate(.timeline, account: ids[0], event: eventID)
+            try await snapshot("history-event", source: face)
+            face.navigate(.timeline)
             try await snapshot("grid", source: face)
+            try await click(407, 66)
+            try await captureCurrent("model-matrix")
+            try await click(525, 78)
+            try await captureCurrent("redacted-preview")
+            let output = URL(fileURLWithPath: CommandLine.arguments[1])
+            let previewImage = try Data(contentsOf: output.appendingPathComponent("redacted-preview.png"))
+            let matrixImage = try Data(contentsOf: output.appendingPathComponent("model-matrix.png"))
+            precondition(matrixImage != previewImage)
+            print("Quota switch, history hit target, group persistence and matrix preview OK")
             try await snapshot("grid-wide", source: face, canvas: CGSize(width: 840, height: 950))
             face.update(nine)
             try await snapshot("grid-folded", source: face)
@@ -156,6 +254,7 @@ import AppKit
         m.refresh()
         try await waitForJob()
         precondition(m.accounts.count == 5 && m.picked.count == 2 && m.pickedOff == 0)
+        precondition(m.actionTitle(m.picked).hasPrefix("开始检测"))
         m.masked = true
         try await snapshot("masked")
         m.masked = false
@@ -261,9 +360,11 @@ import AppKit
         try await waitForJob()
         precondition(m.count("match") == 1 && m.accounts[1].off)
         m.select()
+        precondition(m.actionTitle(m.picked).hasPrefix("检测 "))
         m.start()
         for _ in 0..<500 where m.results["north"]?.kind != "waiting" { try await Task.sleep(for: .milliseconds(60)) }
         precondition(m.results["north"]?.seconds == 300 && m.results["north"]?.reason == "HTTP 529")
+        try await snapshot("waiting529")
         m.retryNow("north")
         try await waitForJob()
         precondition(m.results["north"]?.retried == true)
@@ -342,6 +443,11 @@ import AppKit
         m.start()
         precondition(m.batch == ["studio"])
         try await waitForJob()
+        precondition(m.reportRows(round: true).map(\.id) == ["studio"])
+        precondition(m.reportRows(round: false).count == 5)
+        precondition(m.reportCard(round: true)?.lines.count == 2)
+        precondition(m.actionTitle(m.picked).hasPrefix("复测"))
+        print("First, mixed, retest and round-only report scopes OK")
         m.smart = false
         let t = Date()
         for (index, kind) in ["mismatch","unknown","match"].enumerated() {
@@ -365,6 +471,8 @@ import AppKit
         m.timelineOpen = false
         let obs = try await ObservationReport.read(PulsePeriod.recent.range(at: Date()))
         precondition(obs.Total.rate == "66.7%" && obs.Total.Speed.Median == 90 && obs.Total.Canceled == 1)
+        precondition(obs.Trend.reduce(0,+) == 3 && obs.Failures.values.reduce(0,+) == 1)
+        precondition(obs.Total.Speed.P95 != nil)
         precondition(obs.Models.count == 2 && obs.Models.last?.First.Median == nil)
         let observatoryView = NSHostingView(rootView: ObservatoryDashboard().background(Color(nsColor: .windowBackgroundColor)))
         panel.contentView = observatoryView
@@ -471,6 +579,11 @@ import AppKit
         let sample = Date()
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: sample)!
         precondition(orbit.budget.limit == 30)
+        orbit.setLimit(60)
+        orbit.pauseScheduling(true)
+        precondition(!orbit.budget.reserve(at: sample) && orbit.budget.limit == 60)
+        orbit.pauseScheduling(false)
+        precondition(orbit.budget.available(at: sample) && orbit.budget.limit == 60)
         orbit.setLimit(0)
         precondition(!orbit.budget.reserve(at: sample))
         orbit.refreshOnly()
