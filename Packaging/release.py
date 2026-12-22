@@ -1,9 +1,9 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Prepare locally by default. --publish deploys the same files to GitHub and Workers."""
+"""Internal helpers for ./astracue-release."""
 
-import argparse
+from guard import guard_art, clean_head, require
 import base64
 import hashlib
 import json
@@ -34,11 +34,6 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def require(value, message):
-    if not value:
-        raise SystemExit(message)
-
-
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -53,8 +48,34 @@ def prepare(version, work, previous):
     archive, image = folder / (name + ".zip"), folder / (name + ".dmg")
     sums = folder / "SHA256SUMS.txt"
     notes = root / "Packaging" / (version + ".md")
-    if not sums.exists():
-        run("uv", "run", "--script", "Packaging/dmg.py")
+    guard_art()
+    head = clean_head()
+    require(notes.is_file() and notes.read_text().strip(), "缺少发布说明")
+    receipt = folder / "source.json"
+    require(
+        not folder.is_symlink() and not folder.parent.is_symlink(),
+        "正式目录不能使用符号链接",
+    )
+    if not folder.exists():
+        print("构建正式候选", version, flush=True)
+        folder.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+            staging = Path(tmp) / "package"
+            run("uv", "run", "--script", "Packaging/dmg.py", staging)
+            guard_art()
+            require(clean_head() == head, "构建期间源码发生变化")
+            (staging / receipt.name).write_text(
+                json.dumps({"head": head, "checksums": digest(staging / sums.name)})
+            )
+            staging.rename(folder)
+    require(not any(f.is_symlink() for f in folder.iterdir()), "候选目录包含符号链接")
+    require(
+        receipt.is_file()
+        and sums.is_file()
+        and json.loads(receipt.read_text())
+        == {"head": head, "checksums": digest(sums)},
+        "已有产物缺少来源记录或不是当前提交，禁止复用或覆盖",
+    )
     require(
         sums.read_text()
         == "".join(f"{digest(f)}  {f.name}\n" for f in (image, archive)),
@@ -91,24 +112,17 @@ def prepare(version, work, previous):
         [openssl, "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", payload]
     )
     feed = folder / "latest.json"
-    feed.write_text(
-        json.dumps(
-            dict(payload=encode(payload.read_bytes()), signature=encode(signature))
-        )
+    signed = json.dumps(
+        dict(payload=encode(payload.read_bytes()), signature=encode(signature))
     )
-    checker = work / "check"
-    run(
-        "xcrun",
-        "swiftc",
-        "-swift-version", "6", "-target", "arm64-apple-macos14.0",
-        "-module-cache-path",
-        root / "build/astracue-checkcache",
-        "native/AstraCue/AppUpdate.swift",
-        "native/AstraCue/tests/UpdateCheck.swift",
-        "-o",
-        checker,
-    )
+    if feed.exists():
+        require(feed.read_bytes() == signed.encode(), "已有清单不匹配，禁止覆盖")
+    else:
+        with feed.open("x") as writer:
+            writer.write(signed)
+    checker = compile_checker(work)
     target = work / "AstraCue.app"
+    print("验证清单、原子升级和本地下载", flush=True)
     if previous:
         run("ditto", previous, target)
     else:
@@ -136,6 +150,7 @@ def prepare(version, work, previous):
         finally:
             server.shutdown()
             thread.join()
+    require(clean_head() == head, "验收期间源码发生变化")
     return files, checker, notes
 
 
@@ -158,40 +173,104 @@ def stage(public, version, files):
     )
 
 
-def publish(version, work, files, checker, notes):
+def compile_checker(work):
+    checker = work / "check"
+    run(
+        "xcrun",
+        "swiftc",
+        "-swift-version",
+        "6",
+        "-target",
+        "arm64-apple-macos14.0",
+        "-module-cache-path",
+        root / "build/astracue-checkcache",
+        "native/AstraCue/AppUpdate.swift",
+        "native/AstraCue/tests/UpdateCheck.swift",
+        "-o",
+        checker,
+    )
+    return checker
+
+
+def check_assets(meta, files, head):
+    require(meta["targetCommitish"] == head, "GitHub 发布目标不匹配")
+    hashes = {a["name"]: a["digest"] for a in meta["assets"]}
+    require(
+        hashes == {f.name: "sha256:" + digest(f) for f in files}, "GitHub 文件摘要不符"
+    )
+
+
+def worker_feed():
+    return json.loads(
+        output(
+            "curl",
+            "-fsS",
+            "--max-time",
+            "30",
+            "--retry",
+            "2",
+            "https://astracue-updates.hamelin-wj.workers.dev/latest.json",
+        )
+    )
+
+
+def verify_online(version, head, checker=None, *, local_head=None):
     tag = "v" + version
-    head = output("git", "rev-parse", "HEAD")
     require(
-        not output(
-            "git",
-            "status",
-            "--porcelain",
-            "--",
-            ".",
-        ),
-        "Commit release inputs first",
+        output("gh", "api", f"repos/{repo}/commits/main", "--jq", ".sha") == head,
+        "远端 main 与本次提交不一致",
     )
-    require(
-        output("gh", "api", "repos/" + repo + "/commits/main", "--jq", ".sha") == head,
-        "Push main first",
-    )
-    releases = json.loads(
+    meta = json.loads(
         output(
             "gh",
             "release",
-            "list",
+            "view",
+            tag,
             "-R",
             repo,
-            "--limit",
-            "100",
             "--json",
-            "tagName,isDraft",
+            "tagName,isDraft,isPrerelease,url,assets,targetCommitish",
         )
     )
-    existing = next((r for r in releases if r["tagName"] == tag), None)
-    require(not existing or existing["isDraft"], "Already published")
-    public = work / "public"
-    stage(public, version, files)
+    if meta["isDraft"]:
+        print("GitHub 仍为草稿，检查已上传文件和 Worker", flush=True)
+    folder = root / "dist" / version
+    files = [folder / f"AstraCue-{version}-macOS-arm64.{ext}" for ext in ("dmg", "zip")]
+    files.extend([folder / "SHA256SUMS.txt", folder / "latest.json"])
+    require(
+        all(f.is_file() for f in files),
+        f"请保留或找回 {folder} 的四个正式产物再验收，禁止重新打包替代",
+    )
+    check_assets(meta, files, head)
+    with tempfile.TemporaryDirectory(prefix="astracue-verify-") as tmp:
+        run(checker or compile_checker(Path(tmp)), folder, "--live")
+    require(not meta["isDraft"], "Worker 和附件已通过，GitHub 仍是草稿，发布未完成")
+    require(
+        output("gh", "api", f"repos/{repo}/commits/{tag}", "--jq", ".sha") == head,
+        "远端标签不匹配",
+    )
+    require(
+        not meta["isPrerelease"]
+        and output(
+            "gh", "release", "view", "-R", repo, "--json", "tagName", "--jq", ".tagName"
+        )
+        == tag,
+        "GitHub 最新正式版不匹配",
+    )
+    guard_art()
+    require(
+        output("git", "rev-parse", "HEAD") == (local_head or head), "本地 HEAD 已变化"
+    )
+    run("git", "status", "-sb")
+    print("远端 main、标签、正式版、四个附件和在线更新验证通过", head, meta["url"])
+    print(
+        "https://astracue-updates.hamelin-wj.workers.dev/",
+        files[0],
+        digest(files[0]),
+    )
+
+
+def restore_history(public, releases, version, files):
     # Each deployment is a complete snapshot. Restore the last five signed releases
     # from private GitHub assets, never from the general-purpose dist directory.
     retained = 0
@@ -226,6 +305,50 @@ def publish(version, work, files, checker, notes):
         )
         require(prior["build"] < current["build"], "Build number must increase")
         retained += 1
+
+
+def check_draft(tag, files, head):
+    meta = json.loads(
+        output(
+            "gh",
+            "release",
+            "view",
+            tag,
+            "-R",
+            repo,
+            "--json",
+            "assets,targetCommitish,isDraft",
+        )
+    )
+    require(meta["isDraft"], "GitHub 状态已变化")
+    check_assets(meta, files, head)
+
+
+def publish(version, work, files, checker, notes, *, expected, expected_live):
+    tag = "v" + version
+    head = clean_head()
+    require(head == expected, "提交发生变化")
+    guard_art()
+    require(
+        output("gh", "api", "repos/" + repo + "/commits/main", "--jq", ".sha") == head,
+        "Push main first",
+    )
+    releases = json.loads(
+        output(
+            "gh",
+            "release",
+            "list",
+            "-R",
+            repo,
+            "--limit",
+            "100",
+            "--json",
+            "tagName,isDraft",
+        )
+    )
+    existing = next((r for r in releases if r["tagName"] == tag), None)
+    require(not existing or existing["isDraft"], "Already published")
+    print("核对 GitHub 草稿", tag, flush=True)
     if not existing:
         run(
             "gh",
@@ -243,46 +366,61 @@ def publish(version, work, files, checker, notes):
             notes,
             *files,
         )
-    meta = json.loads(
-        output(
-            "gh", "release", "view", tag, "-R", repo, "--json", "assets,targetCommitish"
+    check_draft(tag, files, head)
+    require(clean_head() == head, "部署前提交发生变化")
+    feed = worker_feed()
+    live = json.loads(base64.b64decode(feed["payload"]))
+    if live["version"] == version:
+        require(
+            feed == json.loads(files[-1].read_text()), "线上同版本清单不同，禁止覆盖"
         )
-    )
-    require(meta["targetCommitish"] == head, "Draft commit mismatch")
-    hashes = {a["name"]: a["digest"] for a in meta["assets"]}
-    require(
-        all(hashes.get(f.name) == "sha256:" + digest(f) for f in files),
-        "GitHub digest mismatch",
-    )
-    run("wrangler", "deploy", "--config", "Packaging/wrangler.toml", "--assets", public)
+        print("Worker 已上线，跳过部署，继续验收")
+    else:
+        require(
+            live["build"]
+            < json.loads(
+                base64.b64decode(json.loads(files[-1].read_text())["payload"])
+            )["build"],
+            "线上版本已变化",
+        )
+        require(live == expected_live, "构建期间 Worker 已变化")
+        print("准备 Worker 历史版本并部署", flush=True)
+        public = work / "public"
+        stage(public, version, files)
+        restore_history(public, releases, version, files)
+        require(
+            clean_head() == head
+            and worker_feed() == feed
+            and output("gh", "api", f"repos/{repo}/commits/main", "--jq", ".sha")
+            == head,
+            "部署前源码或线上清单变化",
+        )
+        run(
+            "wrangler",
+            "deploy",
+            "--config",
+            "Packaging/wrangler.toml",
+            "--assets",
+            public,
+        )
     for delay in (2, 5, 10, 20):
         time.sleep(delay)
         if not subprocess.call([checker, files[0].parent, "--live"]):
             break
     else:
         raise SystemExit("Check deployment before publishing the GitHub draft")
-    run("gh", "release", "edit", tag, "-R", repo, "--draft=false", "--latest")
-    print(
-        output(
-            "gh", "release", "view", tag, "-R", repo, "--json", "url", "--jq", ".url"
-        )
+    require(
+        clean_head() == head
+        and output("gh", "api", f"repos/{repo}/commits/main", "--jq", ".sha") == head,
+        "发布前 main 已变化",
     )
+    check_draft(tag, files, head)
+    print("公开草稿并回读双渠道", flush=True)
+    run("gh", "release", "edit", tag, "-R", repo, "--draft=false", "--latest")
+    verify_online(version, head, checker)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--publish", action="store_true")
-    parser.add_argument(
-        "--previous",
-        type=Path,
-        help="An earlier AstraCue.app to copy into the isolated upgrade test",
+    raise SystemExit(
+        "请使用 ./astracue-release package 或 ship 版本，详见 Packaging/Release.md"
     )
-    args = parser.parse_args()
-    info = plistlib.loads(Path("native/AstraCue/Info.plist").read_bytes())
-    version = info["CFBundleShortVersionString"]
-    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", version), "Invalid version")
-    with tempfile.TemporaryDirectory(prefix="astracue-release-") as temp:
-        work = Path(temp)
-        result = prepare(version, work, args.previous)
-        if args.publish:
-            publish(version, work, *result)
